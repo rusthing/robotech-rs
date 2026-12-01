@@ -1,7 +1,7 @@
 use wheel_rs::ipnet_utils::get_local_ip;
 
 use crate::cfg::CfgError;
-use crate::env::{get_app_instance_id, APP_ENV, AppEnv, EnvError};
+use crate::env::{APP_ENV, AppEnv, EnvError, get_app_instance_id};
 use crate::micro_svc::hub_client_config::HubClientConfig;
 use crate::micro_svc::{ConfigCenterClient, ConfigCenterConfig, ConfigItem, ConfigKey};
 use crate::micro_svc::{ConsulClient, EtcdClient, MicroSvcConfig, NacosClient};
@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 /// 刷新作用域在配置中心使用的 data_id 默认值。
 pub const REFRESH_SCOPE_DATA_ID: &str = "refresh-scope.toml";
@@ -109,6 +109,10 @@ pub fn get_hub_client() -> Result<Arc<HubClient>, CfgError> {
 
 /// 拉取配置中心中所有已配置的配置项（公共配置 + 应用配置）。
 ///
+/// 与 [`fetch_configs`] 的区别：这里保持「全有或全无」语义，缺任何一个必需项
+/// 就返回错误。只关心「有没有齐」的调用方用它；要把拿到的配置先用起来、再
+/// 单独处理缺失项的调用方用 [`fetch_configs`]。
+///
 /// ## 错误
 /// 后端拉取失败且本地快照也不存在时返回 `CfgError`。
 pub async fn get_configs() -> Result<Vec<ConfigItem>, CfgError> {
@@ -116,6 +120,18 @@ pub async fn get_configs() -> Result<Vec<ConfigItem>, CfgError> {
     let config = hub_client.get_configs().await?;
     info!("get config center config: {:?}", config);
     Ok(config)
+}
+
+/// 拉取配置中心配置，**按配置项**返回结果（缺项不丢整批）。
+///
+/// 详见 [`HubClient::fetch_configs`]。
+///
+/// ## 错误
+/// 仅当配置中心客户端不可用时返回 `CfgError::NotInit`；单个配置项缺失不报错，
+/// 记在 [`ConfigFetchOutcome::missing`] 里由调用方决定怎么处理。
+pub async fn fetch_configs() -> Result<ConfigFetchOutcome, CfgError> {
+    let hub_client = get_hub_client()?;
+    hub_client.fetch_configs().await
 }
 
 /// 发现指定服务的所有健康实例。
@@ -240,6 +256,24 @@ struct ConfigSnapshot {
     content: String,
 }
 
+/// 一次配置拉取的结果。
+///
+/// 关键点：**不再因为某一项缺失而丢弃整批**。以前只要有任何一个 key 拉不到，
+/// 调用方就整批跳过配置中心的配置、静默用本地文件，表现是「改了几份配置都没生效」，
+/// 却只在启动日志里留一行 warning。现在拿到的先用，缺的单独列出来。
+#[derive(Debug, Default)]
+pub struct ConfigFetchOutcome {
+    /// 拉到的（或从本地快照回退来的）配置项，顺序与配置列表一致
+    pub items: Vec<ConfigItem>,
+    /// 必需但既拉不到、也没有本地快照的配置项（data_id）
+    pub missing: Vec<String>,
+    /// 本服务的配置项（`{svc_name}.{format}`）是否缺失
+    ///
+    /// 单独标出来是因为它最危险：缺了它等于「这个服务在配置中心里不存在」，
+    /// 服务会拿着镜像里的本地配置跑起来，和运维在 KV 里看到的东西完全无关。
+    pub app_missing: bool,
+}
+
 /// 配置中心与注册中心的统一门面客户端。
 ///
 /// 内部持有配置中心客户端、注册中心客户端、配置项列表、快照目录等信息，
@@ -248,6 +282,10 @@ struct ConfigSnapshot {
 pub struct HubClient {
     config: Option<Arc<dyn ConfigCenterClient>>,
     config_keys: Option<Vec<ConfigKey>>,
+    /// 允许缺失的配置项（data_id）：拉不到就跳过，不参与「必需项缺失」判定
+    optional_configs: Vec<String>,
+    /// 本服务的配置项 data_id，用于判定「这个服务在配置中心里有没有配置」
+    app_config_data_id: String,
     snapshot_dir: Option<PathBuf>,
     registry: Option<Arc<dyn RegistryCenterClient>>,
     registry_key: Option<RegistryKey>,
@@ -286,16 +324,7 @@ impl HubClient {
     pub async fn new(micro_svc_config: MicroSvcConfig) -> Result<Self, CfgError> {
         let config_fingerprint = serde_json::to_string(&micro_svc_config).unwrap_or_default();
 
-        let (
-            config_center_client,
-            registry_center_client,
-            config_keys,
-            snapshot_dir,
-            registry_key,
-            retry_interval,
-            refresh_interval,
-            ip_net,
-        ) = {
+        let branch = {
             if let Some(consul_config) = micro_svc_config.clone().consul {
                 let client = ConsulClient::new(micro_svc_config.clone())
                     .map_err(|e| {
@@ -353,15 +382,17 @@ impl HubClient {
             }
         };
         Ok(Self {
-            config: config_center_client,
-            registry: registry_center_client,
-            config_keys,
-            snapshot_dir,
-            registry_key,
-            registry_sub_net: ip_net,
+            config: branch.config_center_client,
+            registry: branch.registry_center_client,
+            config_keys: branch.config_keys,
+            optional_configs: branch.optional_configs,
+            app_config_data_id: branch.app_config_data_id,
+            snapshot_dir: branch.snapshot_dir,
+            registry_key: branch.registry_key,
+            registry_sub_net: branch.ip_net,
             service_instance: OnceLock::new(),
-            retry_interval,
-            refresh_interval,
+            retry_interval: branch.retry_interval,
+            refresh_interval: branch.refresh_interval,
             join_handles: Mutex::new(Vec::new()),
             config_watch_registered: AtomicBool::new(false),
             config_fingerprint,
@@ -382,12 +413,29 @@ impl HubClient {
         REFRESH_SCOPE_DATA_ID == data_id
     }
 
-    /// 拉取所有配置项；单个配置项后端拉取失败时回退到本地快照，快照也不存在则报错。
+    /// 本服务配置项的 data_id（如 `adm-rs-svr.toml`），用于把「服务在配置中心里
+    /// 不存在」这件事报清楚
+    pub fn app_config_data_id(&self) -> &str {
+        &self.app_config_data_id
+    }
+
+    /// 是否属于「允许缺失」的配置项
+    fn is_optional(&self, data_id: &str) -> bool {
+        self.optional_configs.iter().any(|it| it == data_id)
+    }
+
+    /// 拉取所有配置项；**单个配置项失败不再丢弃整批**。
+    ///
+    /// 每个 key 的处置顺序：
+    /// 1. 拉到了 → 记快照、放进结果；
+    /// 2. 拉不到但有本地快照 → 用快照（后端短时不可用时服务照常起来）；
+    /// 3. 是 `refresh-scope.toml` → 自动创建空 key（它本来就是框架自己写的）；
+    /// 4. 在 `optional-configs` 里 → 跳过，只打 debug；
+    /// 5. 其它 → 记进 `missing`，由调用方决定是启动失败还是仅告警。
     ///
     /// ## 错误
-    /// 配置中心客户端或配置项列表缺失时返回 `CfgError::NotInit`；
-    /// 拉取失败且无快照可用时返回 `CfgError::Init`。
-    pub async fn get_configs(&self) -> Result<Vec<ConfigItem>, CfgError> {
+    /// 配置中心客户端不可用时返回 `CfgError::NotInit`（开发机没起 Consul 属正常）。
+    pub async fn fetch_configs(&self) -> Result<ConfigFetchOutcome, CfgError> {
         let config_center_client = match self.config.as_ref() {
             Some(client) => client,
             None => {
@@ -397,44 +445,63 @@ impl HubClient {
             }
         };
 
-        let mut all = Vec::new();
-        if let Some(config_keys) = self.config_keys.as_ref() {
-            for config_key in config_keys {
-                match config_center_client.fetch(config_key).await {
-                    Ok(item) => {
-                        info!("loaded config: {}", config_key);
-                        self.save_snapshot(&item);
-                        all.push(item);
-                    }
-                    Err(e) => {
-                        warn!(
-                            "failed to fetch config {}: {:?}, trying snapshot",
-                            config_key, e
-                        );
-                        if let Some(item) = self.load_snapshot(config_key) {
-                            warn!("using snapshot for config: {}", config_key);
-                            all.push(item);
-                        } else if self.is_refresh_scope_key(&config_key.data_id) {
-                            warn!("refresh-scope key not found in config center, creating it");
-                            let item = ConfigItem {
-                                key: config_key.clone(),
-                                content: String::new(),
-                                format: FileFormat::Toml,
-                            };
-                            if let Err(e) = config_center_client.set_config(config_key, "").await {
-                                warn!("failed to create refresh-scope key in config center: {e:?}");
-                            }
-                            self.save_snapshot(&item);
-                            all.push(item);
-                        } else {
-                            return Err(CfgError::Init(e.to_string()));
+        let mut outcome = ConfigFetchOutcome::default();
+        let Some(config_keys) = self.config_keys.as_ref() else {
+            return Ok(outcome);
+        };
+        for config_key in config_keys {
+            match config_center_client.fetch(config_key).await {
+                Ok(item) => {
+                    info!("loaded config: {}", config_key);
+                    self.save_snapshot(&item);
+                    outcome.items.push(item);
+                }
+                Err(e) => {
+                    if let Some(item) = self.load_snapshot(config_key) {
+                        warn!("拉取配置 {} 失败（{:?}），使用本地快照", config_key, e);
+                        outcome.items.push(item);
+                    } else if self.is_refresh_scope_key(&config_key.data_id) {
+                        warn!("refresh-scope key not found in config center, creating it");
+                        let item = ConfigItem {
+                            key: config_key.clone(),
+                            content: String::new(),
+                            format: FileFormat::Toml,
+                        };
+                        if let Err(e) = config_center_client.set_config(config_key, "").await {
+                            warn!("failed to create refresh-scope key in config center: {e:?}");
                         }
+                        self.save_snapshot(&item);
+                        outcome.items.push(item);
+                    } else if self.is_optional(&config_key.data_id) {
+                        // 可选配置本来就可能不存在，别把启动日志刷成一片告警
+                        debug!("可选配置 {} 不存在，跳过: {:?}", config_key, e);
+                    } else {
+                        warn!("配置中心缺少必需配置项 {}: {:?}", config_key, e);
+                        if config_key.data_id == self.app_config_data_id {
+                            outcome.app_missing = true;
+                        }
+                        outcome.missing.push(config_key.data_id.clone());
                     }
                 }
             }
         }
 
-        Ok(all)
+        Ok(outcome)
+    }
+
+    /// 拉取所有配置项，缺任何一个必需项即失败（全有或全无）。
+    ///
+    /// ## 错误
+    /// 配置中心客户端缺失、或必需项缺失且无快照时返回 `CfgError`。
+    pub async fn get_configs(&self) -> Result<Vec<ConfigItem>, CfgError> {
+        let outcome = self.fetch_configs().await?;
+        if !outcome.missing.is_empty() {
+            return Err(CfgError::Init(format!(
+                "配置中心缺少必需配置项: {}（确实可以不存在就写进 [micro-svc.consul.config] optional-configs）",
+                outcome.missing.join(", ")
+            )));
+        }
+        Ok(outcome.items)
     }
 
     /// 向配置中心写入（创建或更新）一个配置项。
@@ -555,6 +622,12 @@ impl HubClient {
                 Ok(Some(join_handle)) => join_handles.push(join_handle),
                 Ok(None) => {}
                 Err(e) => {
+                    // 可选配置挂不上 watch 不算致命：它本来就可能不存在，
+                    // 挂不上只是拿不到它的热更新，别连累其它配置项的监听。
+                    if self.is_optional(&config_key.data_id) {
+                        warn!("可选配置 {} 监听注册失败，跳过: {:?}", config_key, e);
+                        continue;
+                    }
                     // 注册失败要复位，否则这个客户端之后不会再尝试挂 watch
                     self.config_watch_registered.store(false, Ordering::SeqCst);
                     return Err(CfgError::Init(e.to_string()));
@@ -686,16 +759,10 @@ impl HubClient {
             .ok_or(RegistryCenterError::BackendNotEnabled(
                 "registry center not configured".to_string(),
             ))?;
-        let effective_namespace = namespace.or_else(|| {
-            self.registry_key
-                .as_ref()
-                .and_then(|k| k.namespace.clone())
-        });
-        let effective_group = group.or_else(|| {
-            self.registry_key
-                .as_ref()
-                .and_then(|k| k.group.clone())
-        });
+        let effective_namespace =
+            namespace.or_else(|| self.registry_key.as_ref().and_then(|k| k.namespace.clone()));
+        let effective_group =
+            group.or_else(|| self.registry_key.as_ref().and_then(|k| k.group.clone()));
         registry
             .discover(effective_namespace, effective_group, svc_name)
             .await
@@ -808,6 +875,25 @@ fn parse_file_format(s: &str) -> Option<FileFormat> {
     }
 }
 
+/// 后端分支构建出来的组件集合。
+///
+/// 以前这里是一个 8 元组，加两项就变成 10 元组，调用方解构一次要盯十个名字；
+/// 字段化之后新增一项只需要在两个地方各写一遍，读起来也知道各自是什么。
+struct BranchConfig {
+    config_center_client: Option<Arc<dyn ConfigCenterClient>>,
+    registry_center_client: Option<Arc<dyn RegistryCenterClient>>,
+    config_keys: Option<Vec<ConfigKey>>,
+    /// 允许缺失的配置项（data_id）
+    optional_configs: Vec<String>,
+    /// 本服务配置项的 data_id，如 `syn-svr.toml`
+    app_config_data_id: String,
+    snapshot_dir: Option<PathBuf>,
+    registry_key: Option<RegistryKey>,
+    retry_interval: Duration,
+    refresh_interval: Duration,
+    ip_net: Option<IpNet>,
+}
+
 /// 根据后端配置分支，统一构建 HubClient 所需的各个组件。
 ///
 /// 使用泛型 `C` 统一处理不同后端的客户端类型，避免为 Consul/Etcd/Nacos 各写一套重复逻辑。
@@ -819,31 +905,15 @@ fn parse_file_format(s: &str) -> Option<FileFormat> {
 /// - `client`: 已创建的后端客户端实例，若创建失败则为 `None`
 ///
 /// # 返回
-/// 返回一个元组，包含：
-/// - 配置中心客户端 trait object
-/// - 注册中心客户端 trait object
-/// - 配置项的 ConfigKey 列表
-/// - 快照目录路径
-/// - 注册中心使用的 RegistryKey
+/// 返回 [`BranchConfig`]，含客户端、配置项列表（必需 + 可选）、快照目录、
+/// 注册中心 key 与重试/刷新间隔。
 fn build_branch<C: ConfigCenterClient + RegistryCenterClient + 'static>(
     hub_client_config: &HubClientConfig,
     micro_svc_config: &MicroSvcConfig,
     config_center_config: &Option<ConfigCenterConfig>,
     registry_center_config: &Option<RegistryCenterConfig>,
     hub_client: Option<C>,
-) -> Result<
-    (
-        Option<Arc<dyn ConfigCenterClient>>,
-        Option<Arc<dyn RegistryCenterClient>>,
-        Option<Vec<ConfigKey>>,
-        Option<PathBuf>,
-        Option<RegistryKey>,
-        Duration,
-        Duration,
-        Option<IpNet>,
-    ),
-    CfgError,
-> {
+) -> Result<BranchConfig, CfgError> {
     let AppEnv { app_dir, .. } = APP_ENV.get().ok_or(EnvError::GetAppEnv())?;
 
     // 服务名如果配置为空，在前面传进来的就会是应用名，这里不可能为空
@@ -866,39 +936,54 @@ fn build_branch<C: ConfigCenterClient + RegistryCenterClient + 'static>(
         None
     };
 
-    let (snapshot_dir, config_keys) = if let Some(config_center_config) = config_center_config {
-        let mut snapshot_dir = config_center_config.snapshot_dir.clone();
-        // 如果是相对路径，相对的就是应用目录
-        if snapshot_dir.is_relative() {
-            snapshot_dir = app_dir.join(snapshot_dir);
-        }
+    let (snapshot_dir, config_keys, optional_configs, app_config_data_id) =
+        if let Some(config_center_config) = config_center_config {
+            let mut snapshot_dir = config_center_config.snapshot_dir.clone();
+            // 如果是相对路径，相对的就是应用目录
+            if snapshot_dir.is_relative() {
+                snapshot_dir = app_dir.join(snapshot_dir);
+            }
 
-        let file_format = config_center_config.file_format.clone();
-        // 构建公共配置项的 ConfigKey 列表
-        let mut config_keys: Vec<ConfigKey> = config_center_config
-            .common_configs
-            .iter()
-            .map(|data_id| ConfigKey::new(namespace.clone(), group.clone(), data_id.clone()))
-            .collect();
-        // 添加应用配置项的 ConfigKey
-        let config_key = {
-            let data_id = format!("{}.{}", svc_name, file_format);
-            ConfigKey::new(namespace.clone(), group.clone(), data_id.clone())
+            let file_format = config_center_config.file_format.clone();
+            // 构建公共配置项的 ConfigKey 列表
+            let mut config_keys: Vec<ConfigKey> = config_center_config
+                .common_configs
+                .iter()
+                .map(|data_id| ConfigKey::new(namespace.clone(), group.clone(), data_id.clone()))
+                .collect();
+            // 可选公共配置与必需项同等对待「拉取与监听」，区别只在缺项时的判定
+            for data_id in &config_center_config.optional_configs {
+                config_keys.push(ConfigKey::new(
+                    namespace.clone(),
+                    group.clone(),
+                    data_id.clone(),
+                ));
+            }
+            // 添加应用配置项的 ConfigKey
+            let app_config_data_id = format!("{}.{}", svc_name, file_format);
+            config_keys.push(ConfigKey::new(
+                namespace.clone(),
+                group.clone(),
+                app_config_data_id.clone(),
+            ));
+
+            // 刷新作用域 key 也纳入配置中心监听与拉取
+            let data_id = REFRESH_SCOPE_DATA_ID.to_string();
+            config_keys.push(ConfigKey::new(
+                namespace.clone(),
+                group.clone(),
+                data_id.clone(),
+            ));
+
+            (
+                Some(snapshot_dir),
+                Some(config_keys),
+                config_center_config.optional_configs.clone(),
+                app_config_data_id,
+            )
+        } else {
+            (None, None, Vec::new(), String::new())
         };
-        config_keys.push(config_key);
-
-        // 刷新作用域 key 也纳入配置中心监听与拉取
-        let data_id = REFRESH_SCOPE_DATA_ID.to_string();
-        config_keys.push(ConfigKey::new(
-            namespace.clone(),
-            group.clone(),
-            data_id.clone(),
-        ));
-
-        (Some(snapshot_dir), Some(config_keys))
-    } else {
-        (None, None)
-    };
 
     let hub_client = hub_client.map(Arc::new);
     let config_center_client = hub_client.as_ref().map(|c| {
@@ -913,14 +998,165 @@ fn build_branch<C: ConfigCenterClient + RegistryCenterClient + 'static>(
         .as_ref()
         .map(|c| (c.retry_interval, c.refresh_interval, c.sub_net))
         .unwrap_or_default();
-    Ok((
+    Ok(BranchConfig {
         config_center_client,
         registry_center_client,
         config_keys,
+        optional_configs,
+        app_config_data_id,
         snapshot_dir,
         registry_key,
         retry_interval,
         refresh_interval,
         ip_net,
-    ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::micro_svc::config_center::ConfigCenterError;
+    use std::collections::HashMap;
+
+    /// 假后端：内存里存 data_id → content，用来验证「缺项不丢整批」的判定。
+    struct FakeClient {
+        store: HashMap<String, String>,
+    }
+
+    #[async_trait::async_trait]
+    impl ConfigCenterClient for FakeClient {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        async fn fetch(&self, key: &ConfigKey) -> Result<ConfigItem, ConfigCenterError> {
+            match self.store.get(&key.data_id) {
+                Some(content) => Ok(ConfigItem {
+                    key: key.clone(),
+                    format: FileFormat::Toml,
+                    content: content.clone(),
+                }),
+                None => Err(ConfigCenterError::NotFound(key.clone())),
+            }
+        }
+
+        async fn watch(
+            &self,
+            _key: &ConfigKey,
+            _conifg_changed_sender: watch::Sender<()>,
+        ) -> Result<Option<JoinHandle<()>>, ConfigCenterError> {
+            Ok(None)
+        }
+
+        async fn set_config(
+            &self,
+            key: &ConfigKey,
+            content: &str,
+        ) -> Result<(), ConfigCenterError> {
+            // 只模拟 refresh-scope 的自建
+            assert_eq!(key.data_id, REFRESH_SCOPE_DATA_ID);
+            assert!(content.is_empty());
+            Ok(())
+        }
+    }
+
+    fn client(keys: &[&str], optional: &[&str], app: &str, present: &[(&str, &str)]) -> HubClient {
+        let store = present
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let namespace = Some("ns".to_string());
+        let group = Some("dev".to_string());
+        let mut config_keys: Vec<ConfigKey> = keys
+            .iter()
+            .map(|k| ConfigKey::new(namespace.clone(), group.clone(), k.to_string()))
+            .collect();
+        for k in optional {
+            config_keys.push(ConfigKey::new(
+                namespace.clone(),
+                group.clone(),
+                k.to_string(),
+            ));
+        }
+        config_keys.push(ConfigKey::new(
+            namespace.clone(),
+            group.clone(),
+            app.to_string(),
+        ));
+        config_keys.push(ConfigKey::new(
+            namespace.clone(),
+            group.clone(),
+            REFRESH_SCOPE_DATA_ID.to_string(),
+        ));
+        HubClient {
+            config: Some(Arc::new(FakeClient { store })),
+            config_keys: Some(config_keys),
+            optional_configs: optional.iter().map(|k| k.to_string()).collect(),
+            app_config_data_id: app.to_string(),
+            snapshot_dir: None,
+            registry: None,
+            registry_key: None,
+            registry_sub_net: None,
+            service_instance: OnceLock::new(),
+            retry_interval: Duration::from_secs(1),
+            refresh_interval: Duration::from_secs(1),
+            join_handles: Mutex::new(Vec::new()),
+            config_watch_registered: AtomicBool::new(false),
+            config_fingerprint: String::new(),
+        }
+    }
+
+    fn data_ids(outcome: &ConfigFetchOutcome) -> Vec<String> {
+        outcome
+            .items
+            .iter()
+            .map(|it| it.key.data_id.clone())
+            .filter(|id| id != REFRESH_SCOPE_DATA_ID)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn optional_missing_is_skipped() {
+        let hub = client(
+            &["redis.toml"],
+            &["nats.toml"],
+            "svc.toml",
+            &[("redis.toml", "url = 1"), ("svc.toml", "svc = 1")],
+        );
+        let outcome = hub.fetch_configs().await.unwrap();
+        assert!(outcome.missing.is_empty(), "可选缺失不应算缺项");
+        assert!(!outcome.app_missing);
+        assert_eq!(data_ids(&outcome), vec!["redis.toml", "svc.toml"]);
+    }
+
+    #[tokio::test]
+    async fn required_missing_does_not_drop_others() {
+        // nats.toml 缺失、又不在 optional 里：算缺项，但其它配置项照常返回
+        // （旧实现会整批丢弃，服务就用本地文件跑了）
+        let hub = client(
+            &["redis.toml", "nats.toml"],
+            &[],
+            "svc.toml",
+            &[("redis.toml", "url = 1"), ("svc.toml", "svc = 1")],
+        );
+        let outcome = hub.fetch_configs().await.unwrap();
+        assert_eq!(outcome.missing, vec!["nats.toml"]);
+        assert!(!outcome.app_missing);
+        assert_eq!(data_ids(&outcome), vec!["redis.toml", "svc.toml"]);
+        // 全有或全无语义仍然保留
+        assert!(hub.get_configs().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn missing_app_config_is_flagged() {
+        let hub = client(
+            &["redis.toml"],
+            &[],
+            "svc.toml",
+            &[("redis.toml", "url = 1")],
+        );
+        let outcome = hub.fetch_configs().await.unwrap();
+        assert!(outcome.app_missing, "本服务配置项缺失必须单独标出来");
+        assert_eq!(outcome.missing, vec!["svc.toml"]);
+    }
 }

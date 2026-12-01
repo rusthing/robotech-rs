@@ -1,14 +1,14 @@
 use crate::cfg::base_config::BaseConfig;
 use crate::cfg::cfg_error::CfgError;
 #[cfg(feature = "config-center")]
-use crate::micro_svc::get_configs;
+use crate::micro_svc::fetch_configs;
 #[cfg(any(feature = "config-center", feature = "registry-center"))]
-use crate::micro_svc::{get_hub_client, setup_hub_client, MicroSvcConfig, MICRO_SVC_CONFIG_KEY};
+use crate::micro_svc::{MICRO_SVC_CONFIG_KEY, MicroSvcConfig, get_hub_client, setup_hub_client};
 use config::builder::DefaultState;
 use config::{Config, ConfigBuilder};
 use std::path::Path;
 #[cfg(any(feature = "config-center", feature = "registry-center"))]
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 
 /// # 配置模块的 Result 别名
 ///
@@ -105,26 +105,50 @@ pub async fn build_cfg(
         if get_hub_client().is_err() {
             // 没配配置中心，跳过
         } else {
-            match get_configs().await {
-                Ok(config_keys) => {
-                    for item in config_keys {
+            match fetch_configs().await {
+                Ok(outcome) => {
+                    // 本服务的配置项不存在 → 拒绝启动。
+                    //
+                    // 以前这里会「整批跳过、只打一条 warning」，然后服务拿着镜像里
+                    // 的本地配置跑起来：运维在 KV 里看到的是 A，线上实际跑的是 B，
+                    // 只有业务行为不对时才被发现。宁可起不来，也不要静默跑偏。
+                    if outcome.app_missing {
+                        let app_key = get_hub_client()
+                            .map(|c| c.app_config_data_id().to_string())
+                            .unwrap_or_default();
+                        return Err(CfgError::Init(format!(
+                            "配置中心里没有本服务的配置项 `{app_key}`：请先在 KV 里创建它，\
+                             或从 `[micro-svc.consul]` 去掉 `config` 段改用本地配置文件"
+                        )));
+                    }
+                    if !outcome.missing.is_empty() {
+                        // 公共配置缺失不阻断启动（拿到的配置项照常生效），但必须刺眼：
+                        // 真要允许它不存在，就写进 optional-configs。
+                        error!(
+                            "配置中心缺少必需公共配置项: {}，这些配置项本次未生效",
+                            outcome.missing.join(", ")
+                        );
+                    }
+                    for item in outcome.items {
                         // 如果是 refresh-scope key，直接以 TOML 格式注入到 [refresh-scope] 段落下
-                        if let Ok(hub_client) = get_hub_client() {
-                            if hub_client.is_refresh_scope_key(&item.key.data_id) {
-                                let wrapped = format!("[refresh-scope]\n{}", item.content);
-                                config_builder = config_builder.add_source(config::File::from_str(
-                                    &wrapped,
-                                    config::FileFormat::Toml,
-                                ));
-                                continue;
-                            }
+                        if let Ok(hub_client) = get_hub_client()
+                            && hub_client.is_refresh_scope_key(&item.key.data_id)
+                        {
+                            let wrapped = format!("[refresh-scope]\n{}", item.content);
+                            config_builder = config_builder.add_source(config::File::from_str(
+                                &wrapped,
+                                config::FileFormat::Toml,
+                            ));
+                            continue;
                         }
                         config_builder = config_builder
                             .add_source(config::File::from_str(&item.content, item.format));
                     }
                 }
                 Err(e) => {
-                    warn!("Failed to get configs from config center: {:?}", e);
+                    // 客户端都建不起来（开发机没起 Consul、或后端短暂不可用）：
+                    // 这一层保持宽容，用本地配置文件跑，只告警。
+                    warn!("未能从配置中心拉取配置，改用本地配置文件: {:?}", e);
                 }
             }
         }
