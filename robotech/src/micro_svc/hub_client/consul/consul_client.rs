@@ -241,19 +241,40 @@ impl ConfigCenterClient for ConsulClient {
         Ok(Some(join_handle))
     }
 
-    async fn set_config(
-        &self,
-        key: &ConfigKey,
-        content: &str,
-    ) -> Result<(), ConfigCenterError> {
+    async fn set_config(&self, key: &ConfigKey, content: &str) -> Result<(), ConfigCenterError> {
         let consul_key = key.to_string();
         let url = format!("{}/v1/kv/{}", self.base_url, consul_key);
-        self.reqwest_client
+        let response = self
+            .reqwest_client
             .put(&url)
             .body(content.to_string())
             .send()
             .await
             .map_err(|e| ConfigCenterError::Connection(e.to_string()))?;
+
+        // 非 2xx 必须当失败：ACL 拒绝是 403、key 含非法字符是 400，
+        // 但请求本身发得出去。只看「有没有传输错误」会把「写被拒」报成成功，
+        // 调用方（例如网关回执）就以为提交过了。
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(ConfigCenterError::Internal(format!(
+                "写入 {consul_key} 被拒绝：HTTP {status}，响应：{}",
+                truncate_body(&body)
+            )));
+        }
+        // Consul 的 KV PUT 正常返回 200 + `true`；带 cas 且比较失败时返回
+        // `false`——那是「没写进去」，不是成功。
+        let body = response
+            .text()
+            .await
+            .map_err(|e| ConfigCenterError::Connection(e.to_string()))?;
+        if body.trim() != "true" {
+            return Err(ConfigCenterError::Internal(format!(
+                "写入 {consul_key} 未生效：响应体为 {}",
+                truncate_body(&body)
+            )));
+        }
         Ok(())
     }
 }
@@ -497,4 +518,19 @@ mod tests {
             ]
         );
     }
+}
+
+/// 把后端响应体裁到能进日志的长度。
+///
+/// Consul 的错误响应通常很短（`ACL not found`、`Invalid key`），但成功响应或
+/// 代理返回的 HTML 错误页可能很长；原样塞进错误信息会把日志冲掉。
+fn truncate_body(body: &str) -> String {
+    /// 够看清是哪类错误，又不会占满一行日志
+    const MAX: usize = 200;
+    let trimmed = body.trim();
+    if trimmed.chars().count() <= MAX {
+        return trimmed.to_string();
+    }
+    let head: String = trimmed.chars().take(MAX).collect();
+    format!("{head}…")
 }

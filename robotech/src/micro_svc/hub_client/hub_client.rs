@@ -419,6 +419,23 @@ impl HubClient {
         &self.app_config_data_id
     }
 
+    /// 本服务配置项的**完整定位**（含 namespace / group）。
+    ///
+    /// 派生「与本服务配置同域」的其它 key 时必须用它，不能用
+    /// [`Self::app_config_data_id`] 重新造一个 `ConfigKey::new(None, None, ..)`：
+    /// 那样会丢掉 namespace / group，在配了 `dev` / `prod` 分组的环境里写到
+    /// **另一个域的根上**，而写入本身不会报错——键就这么凭空少了一层前缀。
+    ///
+    /// ## 返回值
+    /// 已接入配置中心（`[micro-svc]` 里有 `config` 段）时返回完整 key；
+    /// 只做注册中心、或本服务 key 不在配置项列表里时返回 `None`
+    pub fn app_config_key(&self) -> Option<&ConfigKey> {
+        self.config_keys
+            .as_ref()?
+            .iter()
+            .find(|key| key.data_id == self.app_config_data_id)
+    }
+
     /// 是否属于「允许缺失」的配置项
     fn is_optional(&self, data_id: &str) -> bool {
         self.optional_configs.iter().any(|it| it == data_id)
