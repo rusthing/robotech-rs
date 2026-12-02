@@ -85,6 +85,27 @@ pub static API_DOC_SLICE: [fn() -> (Url<'static>, OpenApi)];
 #[distributed_slice]
 pub static ROUTER_LAYER_SLICE: [fn(Router) -> Router];
 
+/// # 路由模板清单注册切片
+///
+/// `#[router]` 宏在生成 `.route(...)` 的同时，把同一份 `(HTTP 方法, axum 路径模板)`
+/// 注册到这里。清单与真实注册必须来自同一处，否则「权限点对账」会拿一份和路由
+/// 不一致的伪造清单。
+///
+/// 模板是**服务内路径**（`/jobx/group/{id}`），不带网关的 `/{svc}` 前缀；
+/// `{id}` 这类参数段保留原样，不做归一，网关据此按段匹配。
+#[distributed_slice]
+pub static ROUTE_TEMPLATE_SLICE: [fn() -> &'static [(&'static str, &'static str)]];
+
+/// # 收集进程内全部业务路由模板
+///
+/// 返回 `(方法, 服务内路径模板)`，顺序由链接顺序决定，调用方需要稳定顺序时自行排序。
+pub fn collect_route_templates() -> Vec<(&'static str, &'static str)> {
+    ROUTE_TEMPLATE_SLICE
+        .iter()
+        .flat_map(|entry| entry().iter().copied())
+        .collect()
+}
+
 /// # 依次应用业务路由中间件
 ///
 /// 抽成函数便于单测覆盖“空切片”和“后应用者在外层”两条语义。
@@ -788,7 +809,12 @@ mod tests {
 
     async fn status(router: Router, path: &str) -> StatusCode {
         router
-            .oneshot(Request::builder().uri(path).body(Body::empty()).expect("request"))
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
             .await
             .expect("response")
             .status()
@@ -822,7 +848,10 @@ mod tests {
         let layers: [fn(Router) -> Router; 1] = [route_layer_require_mark];
         let router = apply_router_layers(base_router(), layers.clone());
 
-        assert_eq!(status(router.clone(), "/ping").await, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            status(router.clone(), "/ping").await,
+            StatusCode::UNAUTHORIZED
+        );
         assert_eq!(status(router, "/missing").await, StatusCode::NOT_FOUND);
     }
 

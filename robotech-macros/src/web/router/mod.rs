@@ -10,19 +10,33 @@ use syn::{ItemStruct, Token, bracketed, parenthesized};
 use wheel_rs::str_utils::{CamelFormat, split_camel_case};
 
 /// Routes字段配置项
+///
+/// 解析成结构化的 `(路径, 方法, handler)`，而不是只留一段 token：
+/// 路由模板清单要和方法一起产出，靠字符串反解析 token 容易把 `get` / `post`
+/// 的边界判错。这里解析的语法与 `.route(path, method(handler))` 完全一致。
 #[derive(Debug)]
 struct RoutesArgs {
-    value: TokenStream,
+    path: syn::LitStr,
+    method: Ident,
+    handler: TokenStream,
 }
 
 impl Parse for RoutesArgs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let content;
-        // 解开圆括号
-        parenthesized!(content in input);
+        // 外层是一个元组：`("路径", method(handler))`
+        let tuple;
+        parenthesized!(tuple in input);
+        let path: syn::LitStr = tuple.parse()?;
+        tuple.parse::<Token![,]>()?;
+        let method: Ident = tuple.parse()?;
+        let handler_content;
+        parenthesized!(handler_content in tuple);
+        let handler: TokenStream = handler_content.parse()?;
 
         Ok(Self {
-            value: content.parse()?,
+            path,
+            method,
+            handler,
         })
     }
 }
@@ -122,38 +136,101 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
     let search_list_ex_path = format!("{search_root_path}/list-ex");
     let search_page_ex_path = format!("{search_root_path}/page-ex");
     let mut routes = vec![];
+    // (HTTP 方法, 路径模板) 与 `.route(...)` 一一对应，供权限点对账使用。
+    // 必须和真实注册走同一份数据，不能事后从生成代码里再反解。
+    let mut templates: Vec<(String, String)> = vec![];
 
     for route_args in &args.routes {
-        routes.push(route_args.value.clone());
+        let path = &route_args.path;
+        let method = &route_args.method;
+        let handler = &route_args.handler;
+        routes.push(quote! {#path, #method(#handler)});
+        templates.push((method.to_string().to_uppercase(), path.value()));
     }
 
     if args.crud {
-        routes.push(quote! {#crud_path, post(add)});
-        routes.push(quote! {#crud_path, put(modify)});
-        routes.push(quote! {#save_path, post(save)});
-        routes.push(quote! {#upsert_path, post(upsert)});
-        routes.push(quote! {#sync_path, post(sync)});
-        routes.push(quote! {#del_by_id_path, delete(del_by_id)});
-        routes.push(quote! {#del_by_query_dto_path, delete(del_by_query_dto)});
-        routes.push(quote! {#get_by_query_dto_path, get(get_by_query_dto)});
-        routes.push(quote! {#count_by_query_dto_path, get(count_by_query_dto)});
-        routes.push(quote! {#get_ex_by_query_dto_path, get(get_ex_by_query_dto)});
-        routes.push(quote! {#list_by_query_dto_path, get(list_by_query_dto)});
-        routes.push(quote! {#list_ex_by_query_dto_path, get(list_ex_by_query_dto)});
-        routes.push(quote! {#page_by_query_dto_path, get(page_by_query_dto)});
-        routes.push(quote! {#page_ex_by_query_dto_path, get(page_ex_by_query_dto)});
-        routes.push(quote! {#get_by_id_path, get(get_by_id)}); // 这个放在后面，避免覆盖前面的list和page
-        routes.push(quote! {#get_ex_by_id_path, get(get_ex_by_id)}); // 这个放在后面，避免覆盖前面的list和page
+        let mut crud_route = |method: &str, path: &str, handler: Ident| {
+            let method_ident = format_ident!("{}", method.to_lowercase());
+            routes.push(quote! {#path, #method_ident(#handler)});
+            templates.push((method.to_uppercase(), path.to_string()));
+        };
+        crud_route("post", &crud_path, format_ident!("add"));
+        crud_route("put", &crud_path, format_ident!("modify"));
+        crud_route("post", &save_path, format_ident!("save"));
+        crud_route("post", &upsert_path, format_ident!("upsert"));
+        crud_route("post", &sync_path, format_ident!("sync"));
+        crud_route("delete", &del_by_id_path, format_ident!("del_by_id"));
+        crud_route(
+            "delete",
+            &del_by_query_dto_path,
+            format_ident!("del_by_query_dto"),
+        );
+        crud_route(
+            "get",
+            &get_by_query_dto_path,
+            format_ident!("get_by_query_dto"),
+        );
+        crud_route(
+            "get",
+            &count_by_query_dto_path,
+            format_ident!("count_by_query_dto"),
+        );
+        crud_route(
+            "get",
+            &get_ex_by_query_dto_path,
+            format_ident!("get_ex_by_query_dto"),
+        );
+        crud_route(
+            "get",
+            &list_by_query_dto_path,
+            format_ident!("list_by_query_dto"),
+        );
+        crud_route(
+            "get",
+            &list_ex_by_query_dto_path,
+            format_ident!("list_ex_by_query_dto"),
+        );
+        crud_route(
+            "get",
+            &page_by_query_dto_path,
+            format_ident!("page_by_query_dto"),
+        );
+        crud_route(
+            "get",
+            &page_ex_by_query_dto_path,
+            format_ident!("page_ex_by_query_dto"),
+        );
+        crud_route("get", &get_by_id_path, format_ident!("get_by_id"));
+        crud_route("get", &get_ex_by_id_path, format_ident!("get_ex_by_id"));
         // Bean Searcher 兼容检索路由（静态路径在前，`{id}` 路径在后）
-        routes.push(quote! {#search_by_condition_path, get(search_by_condition)});
-        routes.push(quote! {#search_ex_by_condition_path, get(search_ex_by_condition)});
-        routes.push(quote! {#search_ex_by_id_path, get(search_ex_by_id)});
-        routes.push(quote! {#search_list_path, get(search_list)});
-        routes.push(quote! {#search_list_ex_path, get(search_list_ex)});
-        routes.push(quote! {#search_page_path, get(search_page)});
-        routes.push(quote! {#search_page_ex_path, get(search_page_ex)});
-        routes.push(quote! {#search_by_id_path, get(search_by_id)}); // 这个放在最后，避免覆盖前面的list/page/ex
+        crud_route(
+            "get",
+            &search_by_condition_path,
+            format_ident!("search_by_condition"),
+        );
+        crud_route(
+            "get",
+            &search_ex_by_condition_path,
+            format_ident!("search_ex_by_condition"),
+        );
+        crud_route(
+            "get",
+            &search_ex_by_id_path,
+            format_ident!("search_ex_by_id"),
+        );
+        crud_route("get", &search_list_path, format_ident!("search_list"));
+        crud_route("get", &search_list_ex_path, format_ident!("search_list_ex"));
+        crud_route("get", &search_page_path, format_ident!("search_page"));
+        crud_route("get", &search_page_ex_path, format_ident!("search_page_ex"));
+        crud_route("get", &search_by_id_path, format_ident!("search_by_id"));
     }
+
+    // 常量名按路由结构体名派生，一个模块里通常只有一棵路由树，不会撞名。
+    let const_prefix = struct_name_split.join("_").to_uppercase();
+    let templates_const = format_ident!("{}_ROUTE_TEMPLATES", const_prefix);
+    let templates_entry = format_ident!("{}_ROUTE_TEMPLATE_ENTRY", const_prefix);
+    let template_methods = templates.iter().map(|(method, _)| method);
+    let template_paths = templates.iter().map(|(_, path)| path);
 
     let expanded = quote! {
         use crate::web::ctrl::#ctrl_module::*;
@@ -163,6 +240,17 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
         };
         use linkme::distributed_slice;
         use robotech::web::ROUTER_SLICE;
+
+        /// 本路由树注册的全部 `(HTTP 方法, 服务内路径模板)`。
+        ///
+        /// 由 `#[router]` 宏与 `.route(...)` 同源生成，供权限点注册/对账使用。
+        pub const #templates_const: &[(&str, &str)] = &[
+            #((#template_methods, #template_paths)),*
+        ];
+
+        #[distributed_slice(robotech::web::ROUTE_TEMPLATE_SLICE)]
+        static #templates_entry: fn() -> &'static [(&'static str, &'static str)] =
+            || #templates_const;
 
         #[distributed_slice(ROUTER_SLICE)]
         static BUILD_ROUTER_FN: fn() -> Router = build_router;
