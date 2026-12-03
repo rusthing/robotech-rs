@@ -93,6 +93,8 @@ fn validate_modifiers(modifiers: &TokenStream) -> syn::Result<()> {
 pub(crate) struct RouterArgs {
     crud: bool,
     routes: Vec<RoutesArgs>,
+    /// 权限主体（中文），例如 `#[router(crud, subject = "任务计划")]`
+    subject: Option<String>,
 }
 
 impl Parse for RouterArgs {
@@ -117,6 +119,11 @@ impl Parse for RouterArgs {
                     let parsed_args = content.parse_terminated(RoutesArgs::parse, Token![,])?;
                     result.routes = parsed_args.into_iter().collect();
                 }
+                "subject" => {
+                    input.parse::<Token![=]>()?;
+                    let subject: syn::LitStr = input.parse()?;
+                    result.subject = Some(subject.value());
+                }
                 _ => {
                     return Err(syn::Error::new_spanned(
                         ident,
@@ -133,8 +140,23 @@ impl Parse for RouterArgs {
     }
 }
 
-pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
-    let struct_name = &input.ident;
+/// 从 HTTP 方法 + 路径推导操作类型 code 与中文名（与 adm 权限分组口径一致）。
+fn op_type_for(method: &str, path: &str) -> (&'static str, &'static str) {
+    match method {
+        "DELETE" => ("del", "删除"),
+        "PUT" => ("modify", "修改"),
+        "POST" if path.ends_with("/sync") => ("sync", "同步"),
+        "POST" => ("add", "新增"),
+        _ => ("query", "查询"),
+    }
+}
+
+/// 按字符数截断，避免中文权限名超过 adm 的 50 字符限制。
+fn truncate_chars(value: &str, max: usize) -> String {
+    value.chars().take(max).collect()
+}
+
+pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {    let struct_name = &input.ident;
 
     // 解析结构体的名称，必须是Router结尾，符合大驼峰命名规范
     let struct_name_str = struct_name.to_string();
@@ -278,9 +300,25 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
     // 常量名按路由结构体名派生，一个模块里通常只有一棵路由树，不会撞名。
     let const_prefix = struct_name_split.join("_").to_uppercase();
     let templates_const = format_ident!("{}_ROUTE_TEMPLATES", const_prefix);
+    let metas_const = format_ident!("{}_ROUTE_METAS", const_prefix);
     let templates_entry = format_ident!("{}_ROUTE_TEMPLATE_ENTRY", const_prefix);
     let template_methods = templates.iter().map(|(method, _)| method);
     let template_paths = templates.iter().map(|(_, path)| path);
+    let subject = args.subject.clone().unwrap_or_default();
+    let route_metas = templates.iter().map(|(method, path)| {
+        let method = method.to_uppercase();
+        let (op_code, op_name) = op_type_for(&method, path);
+        let name = truncate_chars(&format!("{subject}-{op_name}"), 50);
+        quote! {
+            robotech::web::RouteTemplateMeta {
+                method: #method,
+                template: #path,
+                name: #name,
+                subject: #subject,
+                op_type: #op_code,
+            }
+        }
+    });
 
     let expanded = quote! {
         use crate::web::ctrl::#ctrl_module::*;
@@ -298,9 +336,14 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
             #((#template_methods, #template_paths)),*
         ];
 
+        /// 本路由树注册的全部路由权限元数据（方法/模板/名称/主体/操作类型）。
+        pub const #metas_const: &[robotech::web::RouteTemplateMeta] = &[
+            #(#route_metas),*
+        ];
+
         #[distributed_slice(robotech::web::ROUTE_TEMPLATE_SLICE)]
-        static #templates_entry: fn() -> &'static [(&'static str, &'static str)] =
-            || #templates_const;
+        static #templates_entry: fn() -> &'static [robotech::web::RouteTemplateMeta] =
+            || #metas_const;
 
         #[distributed_slice(ROUTER_SLICE)]
         static BUILD_ROUTER_FN: fn() -> Router = build_router;

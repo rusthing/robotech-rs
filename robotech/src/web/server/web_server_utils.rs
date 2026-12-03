@@ -87,22 +87,49 @@ pub static ROUTER_LAYER_SLICE: [fn(Router) -> Router];
 
 /// # 路由模板清单注册切片
 ///
-/// `#[router]` 宏在生成 `.route(...)` 的同时，把同一份 `(HTTP 方法, axum 路径模板)`
-/// 注册到这里。清单与真实注册必须来自同一处，否则「权限点对账」会拿一份和路由
-/// 不一致的伪造清单。
+/// 路由模板的完整元数据
 ///
-/// 模板是**服务内路径**（`/jobx/group/{id}`），不带网关的 `/{svc}` 前缀；
-/// `{id}` 这类参数段保留原样，不做归一，网关据此按段匹配。
-#[distributed_slice]
-pub static ROUTE_TEMPLATE_SLICE: [fn() -> &'static [(&'static str, &'static str)]];
+/// `#[router]` 宏在编译期把方法、模板、权限名称、主体、操作类型一并生成，
+/// 服务上报时直接透传，不再由各服务手写权限信息。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteTemplateMeta {
+    /// HTTP 方法（大写）
+    pub method: &'static str,
+    /// 服务内路径模板，例如 `/jobx/job/{id}`
+    pub template: &'static str,
+    /// 权限名称，由宏按「主体-操作」生成
+    pub name: &'static str,
+    /// 权限主体（中文），来自 `#[router(subject = "...")]`
+    pub subject: &'static str,
+    /// 操作类型 code：query/add/modify/del/sync
+    pub op_type: &'static str,
+}
 
-/// # 收集进程内全部业务路由模板
+/// `#[router]` 宏在生成 `.route(...)` 的同时，把同一份路由元数据注册到这里。
 ///
-/// 返回 `(方法, 服务内路径模板)`，顺序由链接顺序决定，调用方需要稳定顺序时自行排序。
-pub fn collect_route_templates() -> Vec<(&'static str, &'static str)> {
+/// 清单与真实注册必须来自同一处，否则「权限点对账」会拿一份和路由不一致的
+/// 伪造清单。模板是**服务内路径**（`/jobx/group/{id}`），不带网关的 `/{svc}`
+/// 前缀；`{id}` 这类参数段保留原样，不做归一，网关据此按段匹配。
+#[distributed_slice]
+pub static ROUTE_TEMPLATE_SLICE: [fn() -> &'static [RouteTemplateMeta]];
+
+/// # 收集进程内全部业务路由元数据
+///
+/// 顺序由链接顺序决定，调用方需要稳定顺序时自行排序。
+pub fn collect_route_metas() -> Vec<RouteTemplateMeta> {
     ROUTE_TEMPLATE_SLICE
         .iter()
         .flat_map(|entry| entry().iter().copied())
+        .collect()
+}
+
+/// # 收集进程内全部业务路由模板
+///
+/// 兼容旧调用：只返回 `(方法, 服务内路径模板)`。
+pub fn collect_route_templates() -> Vec<(&'static str, &'static str)> {
+    collect_route_metas()
+        .into_iter()
+        .map(|meta| (meta.method, meta.template))
         .collect()
 }
 
