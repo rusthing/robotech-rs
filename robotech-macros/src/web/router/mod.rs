@@ -3,7 +3,7 @@
 //! 实现 `#[router]` 属性宏的参数解析与代码生成，生成 `build_router` 函数并
 //! 注册到全局路由切片，支持 `crud` 与自定义 `routes` 参数。
 
-use proc_macro2::{Ident, TokenStream};
+use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{ItemStruct, Token, bracketed, parenthesized};
@@ -11,14 +11,17 @@ use wheel_rs::str_utils::{CamelFormat, split_camel_case};
 
 /// Routes字段配置项
 ///
-/// 解析成结构化的 `(路径, 方法, handler)`，而不是只留一段 token：
+/// 解析成结构化的 `(路径, 方法, handler, 链式调用)`，而不是只留一段 token：
 /// 路由模板清单要和方法一起产出，靠字符串反解析 token 容易把 `get` / `post`
-/// 的边界判错。这里解析的语法与 `.route(path, method(handler))` 完全一致。
+/// 的边界判错。解析的语法与 `Router::route(path, method(handler).layer(...))`
+/// 一致；只允许 `layer` / `route_layer` / `with_state` 这类**不改变 HTTP 方法集合**
+/// 的链式调用，避免模板清单少登记方法。
 #[derive(Debug)]
 struct RoutesArgs {
     path: syn::LitStr,
     method: Ident,
     handler: TokenStream,
+    modifiers: TokenStream,
 }
 
 impl Parse for RoutesArgs {
@@ -32,13 +35,57 @@ impl Parse for RoutesArgs {
         let handler_content;
         parenthesized!(handler_content in tuple);
         let handler: TokenStream = handler_content.parse()?;
+        // 消费 `handler)` 之后、元组右括号之前的全部 token：
+        // axum 的 MethodRouter 支持 `.layer(...)` / `.with_state(...)`，这些调用
+        // 必须原样带进 `.route(...)`，否则上传体积限制之类的设置会静默丢失。
+        let modifiers: TokenStream = tuple.parse()?;
+        validate_modifiers(&modifiers)?;
 
         Ok(Self {
             path,
             method,
             handler,
+            modifiers,
         })
     }
+}
+
+/// # 校验 handler 之后的链式调用
+///
+/// 只接受 `.layer(...)` / `.route_layer(...)` / `.with_state(...)`。这些调用
+/// 作用在 `MethodRouter` 上，不会新增或删除 HTTP 方法，模板清单只登记主方法
+/// 仍然准确。`.put(...)` / `.get(...)` 这类会改变方法集合的链接一律拒绝，
+/// 要求调用方拆成两条路由——否则权限点对账会漏掉第二个方法。
+fn validate_modifiers(modifiers: &TokenStream) -> syn::Result<()> {
+    const ALLOWED: &str =
+        "自定义路由只支持 `.layer(...)` / `.route_layer(...)` / `.with_state(...)`";
+
+    let mut iter = modifiers.clone().into_iter();
+    while let Some(token) = iter.next() {
+        let dot = match token {
+            TokenTree::Punct(p) if p.as_char() == '.' => p,
+            other => return Err(syn::Error::new_spanned(other, ALLOWED)),
+        };
+        let name = match iter.next() {
+            Some(TokenTree::Ident(i)) => i,
+            None => return Err(syn::Error::new_spanned(dot, ALLOWED)),
+            Some(other) => return Err(syn::Error::new_spanned(other, ALLOWED)),
+        };
+        if !matches!(
+            name.to_string().as_str(),
+            "layer" | "route_layer" | "with_state"
+        ) {
+            return Err(syn::Error::new_spanned(
+                name,
+                "链接 HTTP 方法（如 `.put(...)`）会改变路由模板清单，请拆成两条路由",
+            ));
+        }
+        match iter.next() {
+            Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis => {}
+            _ => return Err(syn::Error::new_spanned(name, "链式调用必须带括号参数")),
+        }
+    }
+    Ok(())
 }
 
 /// router方法生成宏参数解析
@@ -144,7 +191,10 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
         let path = &route_args.path;
         let method = &route_args.method;
         let handler = &route_args.handler;
-        routes.push(quote! {#path, #method(#handler)});
+        let modifiers = &route_args.modifiers;
+        // `.layer(...)` 等调用必须跟在 `method(handler)` 后面，不能丢；
+        // 模板清单仍只登记主方法（校验已保证不会产生第二个方法）。
+        routes.push(quote! {#path, #method(#handler) #modifiers});
         templates.push((method.to_string().to_uppercase(), path.value()));
     }
 
@@ -265,4 +315,54 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
     // println!("Full expanded code:\n{expanded}");
 
     TokenStream::from(expanded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(input: &str) -> syn::Result<RoutesArgs> {
+        syn::parse_str(input)
+    }
+
+    #[test]
+    fn parses_method_router_modifiers() {
+        let args = parse(
+            r#"("/oss/file/upload/{bucket}", post(upload).layer(DefaultBodyLimit::disable()))"#,
+        )
+        .expect("layer 链应当被解析");
+        assert_eq!(args.method.to_string(), "post");
+        assert_eq!(args.path.value(), "/oss/file/upload/{bucket}");
+        assert!(!args.modifiers.is_empty(), "layer 链必须保留到生成代码");
+        assert!(args.modifiers.to_string().contains("layer"));
+    }
+
+    #[test]
+    fn rejects_method_changing_chain() {
+        let err = parse(r#"("/x", get(x).put(y))"#).expect_err("改变 HTTP 方法的链必须报错");
+        assert!(
+            err.to_string().contains("请拆成两条路由"),
+            "错误提示应告诉调用方如何修复: {err}"
+        );
+    }
+
+    #[test]
+    fn rejects_unexpected_trailing_tokens() {
+        let err = parse(r#"("/x", get(x) + 1)"#).expect_err("非链式调用必须报错");
+        assert!(err.to_string().contains("自定义路由只支持"));
+    }
+
+    #[test]
+    fn keeps_modifiers_in_generated_route() {
+        let args: RouterArgs =
+            syn::parse_str(r#"routes[("/x", post(upload).layer(NoBodyLimit))]"#)
+                .expect("routes 参数应当被解析");
+        let input: ItemStruct = syn::parse_quote!(struct XxxRouter;);
+        let expanded = router_macro(args, input).to_string();
+        assert!(expanded.contains("route"));
+        assert!(
+            expanded.contains("layer"),
+            "生成的 .route(...) 必须保留 .layer(...): {expanded}"
+        );
+    }
 }

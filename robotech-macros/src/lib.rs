@@ -329,11 +329,15 @@ pub fn ctrl(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// 支持以下参数：
 /// - `crud`：自动注册基于 `XxxCtrl` 的完整 CRUD 路由（增删改查、分页、Ex 等）
-/// - `routes = [(path, handler), ...]`：自定义路由列表
+/// - `routes[(path, method(handler)), ...]`：自定义路由列表（注意是 `routes[...]`，没有等号）
+///
+/// `method(handler)` 后面允许接 `.layer(...)` / `.route_layer(...)` / `.with_state(...)`
+/// 这类不改变 HTTP 方法集合的链式调用；会新增方法的链式调用（如 `.put(...)`）必须拆成
+/// 两条路由，否则路由模板清单会漏登记方法。
 ///
 /// # 使用示例
 /// ```
-/// #[router(crud, routes = [("/hello", get(hello))])]
+/// #[router(crud, routes[("/hello", get(hello))])]
 /// pub struct OssBucketRouter;
 /// ```
 #[proc_macro_attribute]

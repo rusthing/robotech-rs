@@ -113,7 +113,7 @@ RoboTech 平台的**框架层**，不是业务工程。核心原则一句话：
 | dao | `src/dao/*_dao.rs` | `XxxDao` | `#[dao(...)]` |
 | svc | `src/svc/*_svc.rs` | `XxxSvc` | `#[svc(...)]` |
 | ctrl | `src/ctrl/*_ctrl.rs` | `XxxCtrl` | `#[ctrl]` |
-| router | `src/router/*_router.rs` | `XxxRouter` | `#[router(crud, routes = [...])]` |
+| router | `src/router/*_router.rs` | `XxxRouter` | `#[router(crud, routes[...])]` |
 | api_doc | `src/api_doc/*_api_doc.rs` | `XxxApiDoc` | `#[api_doc(add, modify, ...)]` |
 | dic | `src/dic/*.rs` | 语义名（`ConnectorStatus`） | `#[dic(default = ...)]` |
 
@@ -140,6 +140,11 @@ RoboTech 平台的**框架层**，不是业务工程。核心原则一句话：
 
 `#[api_doc(...)]` 聚合文档地址为 `/{前缀}/{模块路径}/openapi.json`（参数的 handler 标识符
 必须与 `#[ctrl]` 生成的方法名一致，漏写就不会进文档）。
+
+自定义路由写成 `routes[("路径", method(handler))]`，**没有等号**。`method(handler)` 后允许
+接 `.layer(...)` / `.route_layer(...)` / `.with_state(...)` 这类不改变 HTTP 方法集合的链式
+调用；`.put(...)` / `.get(...)` 这类会新增方法的链接必须拆成两条路由，否则
+`ROUTE_TEMPLATE_SLICE` 会漏登记方法，权限点对账失真。
 
 ### 5.1 新增一张表的落地顺序
 
@@ -196,7 +201,7 @@ pub struct TxItemSvc;
 #[ctrl]
 pub struct TxItemCtrl;
 
-#[router(crud, routes = [("/tx/item/echo", get(echo))])]
+#[router(crud, routes[("/tx/item/echo", get(echo))])]
 pub struct TxItemRouter;
 
 #[api_doc(add, modify, get_by_id, page_by_query_dto)]
