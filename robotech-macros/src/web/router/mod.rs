@@ -95,7 +95,7 @@ pub(crate) struct RouterArgs {
     routes: Vec<RoutesArgs>,
     /// 权限主体（中文），例如 `#[router(crud, subject = "任务计划")]`
     subject: Option<String>,
-    /// 权限点归属分组的全路径；缺省用模块路径（`module_path!()`）
+    /// 权限点归属分组的全路径；未声明时为空串，由 adm 按 `module` 查目录
     group: Option<String>,
 }
 
@@ -312,11 +312,11 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
     let template_methods = templates.iter().map(|(method, _)| method);
     let template_paths = templates.iter().map(|(_, path)| path);
     let subject = args.subject.clone().unwrap_or_default();
-    // 分组默认取模块路径：宏在编译期拿不到所在模块，交给 `module_path!()` 在
-    // 展开点求值；显式 `group = "..."` 时用调用方给的全路径。
+    // 分组默认留空：模块路径只是路由定义所在位置，不是权限分组名。
+    // adm 收到空 group 时按 `module` 查代码定义的分组目录，查不到整份拒绝。
     let group = match args.group.clone() {
         Some(group) => quote! { #group },
-        None => quote! { module_path!() },
+        None => quote! { "" },
     };
     let route_metas = templates.iter().map(|(method, path)| {
         let method = method.to_uppercase();
@@ -330,6 +330,7 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
                 subject: #subject,
                 op_type: #op_code,
                 group: #group,
+                module: module_path!(),
             }
         }
     });

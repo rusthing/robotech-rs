@@ -103,12 +103,13 @@ pub struct RouteTemplateMeta {
     pub subject: &'static str,
     /// 操作类型 code：query/add/modify/del/sync
     pub op_type: &'static str,
-    /// 权限点归属分组的全路径。
+    /// 权限点归属分组的全路径，来自 `#[router(group = "...")]`。
     ///
-    /// 默认取模块路径（`module_path!()`，`::` 分隔），可被
-    /// `#[router(group = "...")]` 显式覆盖；/ 是正式分隔符，上报时 adm
-    /// 会把 `::` 一并视为分隔符。
+    /// 未显式声明时为空串；adm 只按 `module` 查代码定义的分组目录，
+    /// 不会再把模块路径技术名当成权限分组。
     pub group: &'static str,
+    /// 路由定义所在模块（`module_path!()`），仅用于映射默认分组。
+    pub module: &'static str,
 }
 
 /// `#[router]` 宏在生成 `.route(...)` 的同时，把同一份路由元数据注册到这里。
@@ -161,6 +162,8 @@ pub fn route_metas_version_hash(metas: &[RouteTemplateMeta]) -> String {
             .chain(meta.op_type.bytes())
             .chain(b"\n".iter().copied())
             .chain(meta.group.bytes())
+            .chain(b"\n".iter().copied())
+            .chain(meta.module.bytes())
             .chain(b"\n".iter().copied())
         {
             hash ^= u64::from(byte);
@@ -937,6 +940,7 @@ mod tests {
             subject: "测试",
             op_type: "query",
             group: "外部服务路由/测试",
+            module: "test::web::router",
         }
     }
 
