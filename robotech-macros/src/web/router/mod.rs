@@ -93,10 +93,6 @@ fn validate_modifiers(modifiers: &TokenStream) -> syn::Result<()> {
 pub(crate) struct RouterArgs {
     crud: bool,
     routes: Vec<RoutesArgs>,
-    /// 权限主体（中文），例如 `#[router(crud, subject = "任务计划")]`
-    subject: Option<String>,
-    /// 权限点归属分组的全路径；未声明时为空串，由 adm 按 `module` 查目录
-    group: Option<String>,
 }
 
 impl Parse for RouterArgs {
@@ -121,15 +117,12 @@ impl Parse for RouterArgs {
                     let parsed_args = content.parse_terminated(RoutesArgs::parse, Token![,])?;
                     result.routes = parsed_args.into_iter().collect();
                 }
-                "subject" => {
-                    input.parse::<Token![=]>()?;
-                    let subject: syn::LitStr = input.parse()?;
-                    result.subject = Some(subject.value());
-                }
-                "group" => {
-                    input.parse::<Token![=]>()?;
-                    let group: syn::LitStr = input.parse()?;
-                    result.group = Some(group.value());
+                "subject" | "group" | "access_policy" => {
+                    return Err(syn::Error::new_spanned(
+                        ident,
+                        "权限主体/分组/访问策略已迁移到声明文件（config/route-policies/*.yaml），\
+                         不再写在 #[router] 上",
+                    ));
                 }
                 _ => {
                     return Err(syn::Error::new_spanned(
@@ -145,22 +138,6 @@ impl Parse for RouterArgs {
 
         Ok(result)
     }
-}
-
-/// 从 HTTP 方法 + 路径推导操作类型 code 与中文名（与 adm 权限分组口径一致）。
-fn op_type_for(method: &str, path: &str) -> (&'static str, &'static str) {
-    match method {
-        "DELETE" => ("del", "删除"),
-        "PUT" => ("modify", "修改"),
-        "POST" if path.ends_with("/sync") => ("sync", "同步"),
-        "POST" => ("add", "新增"),
-        _ => ("query", "查询"),
-    }
-}
-
-/// 按字符数截断，避免中文权限名超过 adm 的 50 字符限制。
-fn truncate_chars(value: &str, max: usize) -> String {
-    value.chars().take(max).collect()
 }
 
 pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {    let struct_name = &input.ident;
@@ -307,30 +284,16 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
     // 常量名按路由结构体名派生，一个模块里通常只有一棵路由树，不会撞名。
     let const_prefix = struct_name_split.join("_").to_uppercase();
     let templates_const = format_ident!("{}_ROUTE_TEMPLATES", const_prefix);
-    let metas_const = format_ident!("{}_ROUTE_METAS", const_prefix);
-    let templates_entry = format_ident!("{}_ROUTE_TEMPLATE_ENTRY", const_prefix);
+    let specs_const = format_ident!("{}_ROUTE_SPECS", const_prefix);
+    let templates_entry = format_ident!("{}_ROUTE_SPEC_ENTRY", const_prefix);
     let template_methods = templates.iter().map(|(method, _)| method);
     let template_paths = templates.iter().map(|(_, path)| path);
-    let subject = args.subject.clone().unwrap_or_default();
-    // 分组默认留空：模块路径只是路由定义所在位置，不是权限分组名。
-    // adm 收到空 group 时按 `module` 查代码定义的分组目录，查不到整份拒绝。
-    let group = match args.group.clone() {
-        Some(group) => quote! { #group },
-        None => quote! { "" },
-    };
-    let route_metas = templates.iter().map(|(method, path)| {
+    let route_specs = templates.iter().map(|(method, path)| {
         let method = method.to_uppercase();
-        let (op_code, op_name) = op_type_for(&method, path);
-        let name = truncate_chars(&format!("{subject}-{op_name}"), 50);
         quote! {
-            robotech::web::RouteTemplateMeta {
+            robotech::web::RouteSpec {
                 method: #method,
                 template: #path,
-                name: #name,
-                subject: #subject,
-                op_type: #op_code,
-                group: #group,
-                module: module_path!(),
             }
         }
     });
@@ -346,19 +309,19 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
 
         /// 本路由树注册的全部 `(HTTP 方法, 服务内路径模板)`。
         ///
-        /// 由 `#[router]` 宏与 `.route(...)` 同源生成，供权限点注册/对账使用。
+        /// 由 `#[router]` 宏与 `.route(...)` 同源生成，供声明文件校验使用。
         pub const #templates_const: &[(&str, &str)] = &[
             #((#template_methods, #template_paths)),*
         ];
 
-        /// 本路由树注册的全部路由权限元数据（方法/模板/名称/主体/操作类型）。
-        pub const #metas_const: &[robotech::web::RouteTemplateMeta] = &[
-            #(#route_metas),*
+        /// 本路由树注册的全部路由事实（只含方法 + 模板）。
+        pub const #specs_const: &[robotech::web::RouteSpec] = &[
+            #(#route_specs),*
         ];
 
-        #[distributed_slice(robotech::web::ROUTE_TEMPLATE_SLICE)]
-        static #templates_entry: fn() -> &'static [robotech::web::RouteTemplateMeta] =
-            || #metas_const;
+        #[distributed_slice(robotech::web::ROUTE_SPEC_SLICE)]
+        static #templates_entry: fn() -> &'static [robotech::web::RouteSpec] =
+            || #specs_const;
 
         #[distributed_slice(ROUTER_SLICE)]
         static BUILD_ROUTER_FN: fn() -> Router = build_router;
@@ -408,6 +371,26 @@ mod tests {
     fn rejects_unexpected_trailing_tokens() {
         let err = parse(r#"("/x", get(x) + 1)"#).expect_err("非链式调用必须报错");
         assert!(err.to_string().contains("自定义路由只支持"));
+    }
+
+    #[test]
+    fn rejects_metadata_args_moved_to_declaration_file() {
+        let err = syn::parse_str::<RouterArgs>(r#"crud, subject = "任务""#)
+            .expect_err("subject 已迁移到声明文件");
+        assert!(err.to_string().contains("声明文件"), "{err}");
+        let err = syn::parse_str::<RouterArgs>(r#"crud, group = "外部服务路由/任务""#)
+            .expect_err("group 已迁移到声明文件");
+        assert!(err.to_string().contains("声明文件"), "{err}");
+    }
+
+    #[test]
+    fn generates_route_specs_and_registers_slice() {
+        let args: RouterArgs = syn::parse_str(r#"crud"#).expect("crud 应可解析");
+        let input: ItemStruct = syn::parse_quote!(struct XxxRouter;);
+        let expanded = router_macro(args, input).to_string();
+        assert!(expanded.contains("ROUTE_SPEC_SLICE"), "{expanded}");
+        assert!(expanded.contains("RouteSpec"), "{expanded}");
+        assert!(!expanded.contains("RouteTemplateMeta"), "权限元数据必须已删除");
     }
 
     #[test]

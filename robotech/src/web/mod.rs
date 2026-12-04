@@ -9,6 +9,8 @@ mod health_check;
 mod https;
 /// 中间件模块（IP 拦截、禁止访问 URN、仅本地访问限制等）
 pub mod middleware;
+/// 路由访问策略声明文件（五档策略 / 免授权白名单 / 校验）
+pub mod route_policy;
 mod server;
 
 // 重新导出结构体，简化外部引用

@@ -85,92 +85,35 @@ pub static API_DOC_SLICE: [fn() -> (Url<'static>, OpenApi)];
 #[distributed_slice]
 pub static ROUTER_LAYER_SLICE: [fn(Router) -> Router];
 
-/// # 路由模板清单注册切片
+/// # 一条已注册路由的编译期事实
 ///
-/// 路由模板的完整元数据
-///
-/// `#[router]` 宏在编译期把方法、模板、权限名称、主体、操作类型、分组路径一并生成，
-/// 服务上报时直接透传，不再由各服务手写权限信息。
+/// **只包含方法 + 服务内路径模板**，用于「声明文件 ↔ 真实路由表」校验。
+/// 权限名称、主体、操作类型、分组归属、访问策略全部来自声明文件，不再由宏生成；
+/// 宏这里只回答一个机器能核对的问题：这个服务到底注册了哪些 `(方法, 路径)`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RouteTemplateMeta {
+pub struct RouteSpec {
     /// HTTP 方法（大写）
     pub method: &'static str,
     /// 服务内路径模板，例如 `/jobx/job/{id}`
     pub template: &'static str,
-    /// 权限名称，由宏按「主体-操作」生成
-    pub name: &'static str,
-    /// 权限主体（中文），来自 `#[router(subject = "...")]`
-    pub subject: &'static str,
-    /// 操作类型 code：query/add/modify/del/sync
-    pub op_type: &'static str,
-    /// 权限点归属分组的全路径，来自 `#[router(group = "...")]`。
-    ///
-    /// 未显式声明时为空串；adm 只按 `module` 查代码定义的分组目录，
-    /// 不会再把模块路径技术名当成权限分组。
-    pub group: &'static str,
-    /// 路由定义所在模块（`module_path!()`），仅用于映射默认分组。
-    pub module: &'static str,
 }
 
-/// `#[router]` 宏在生成 `.route(...)` 的同时，把同一份路由元数据注册到这里。
+/// `#[router]` 宏在生成 `.route(...)` 的同时，把同一份路由事实注册到这里。
 ///
-/// 清单与真实注册必须来自同一处，否则「权限点对账」会拿一份和路由不一致的
-/// 伪造清单。模板是**服务内路径**（`/jobx/group/{id}`），不带网关的 `/{svc}`
-/// 前缀；`{id}` 这类参数段保留原样，不做归一，网关据此按段匹配。
+/// 清单与真实注册必须来自同一处，否则校验器会拿一份和路由不一致的伪造清单。
+/// 模板是**服务内路径**（`/jobx/group/{id}`），不带网关的 `/{svc}` 前缀；
+/// `{id}` 这类参数段保留原样。
 #[distributed_slice]
-pub static ROUTE_TEMPLATE_SLICE: [fn() -> &'static [RouteTemplateMeta]];
+pub static ROUTE_SPEC_SLICE: [fn() -> &'static [RouteSpec]];
 
-/// # 收集进程内全部业务路由元数据
+/// # 收集进程内全部已注册路由事实
 ///
 /// 顺序由链接顺序决定，调用方需要稳定顺序时自行排序。
-pub fn collect_route_metas() -> Vec<RouteTemplateMeta> {
-    ROUTE_TEMPLATE_SLICE
+pub fn collect_route_specs() -> Vec<RouteSpec> {
+    ROUTE_SPEC_SLICE
         .iter()
         .flat_map(|entry| entry().iter().copied())
         .collect()
-}
-
-/// # 收集进程内全部业务路由模板
-///
-/// 兼容旧调用：只返回 `(方法, 服务内路径模板)`。
-pub fn collect_route_templates() -> Vec<(&'static str, &'static str)> {
-    collect_route_metas()
-        .into_iter()
-        .map(|meta| (meta.method, meta.template))
-        .collect()
-}
-
-/// # 路由元数据版本摘要
-///
-/// 按 `METHOD:模板` 排序后对整条元数据做 FNV-1a，保证与收集顺序无关。
-/// 只用于判断上报清单是否变化，不做安全用途。
-pub fn route_metas_version_hash(metas: &[RouteTemplateMeta]) -> String {
-    let mut sorted: Vec<&RouteTemplateMeta> = metas.iter().collect();
-    sorted.sort_unstable_by_key(|meta| (meta.method, meta.template));
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for meta in sorted {
-        for byte in meta
-            .method
-            .bytes()
-            .chain(b":".iter().copied())
-            .chain(meta.template.bytes())
-            .chain(b"\n".iter().copied())
-            .chain(meta.name.bytes())
-            .chain(b"\n".iter().copied())
-            .chain(meta.subject.bytes())
-            .chain(b"\n".iter().copied())
-            .chain(meta.op_type.bytes())
-            .chain(b"\n".iter().copied())
-            .chain(meta.group.bytes())
-            .chain(b"\n".iter().copied())
-            .chain(meta.module.bytes())
-            .chain(b"\n".iter().copied())
-        {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    }
-    format!("{hash:016x}")
 }
 
 /// # 依次应用业务路由中间件
@@ -932,40 +875,14 @@ mod tests {
         assert_eq!(status(router, "/missing").await, StatusCode::UNAUTHORIZED);
     }
 
-    fn meta(method: &'static str, template: &'static str) -> RouteTemplateMeta {
-        RouteTemplateMeta {
-            method,
-            template,
-            name: "测试-查询",
-            subject: "测试",
-            op_type: "query",
-            group: "外部服务路由/测试",
-            module: "test::web::router",
-        }
+    fn spec(method: &'static str, template: &'static str) -> RouteSpec {
+        RouteSpec { method, template }
     }
 
     #[test]
-    fn route_meta_hash_is_order_independent() {
-        let a = [meta("GET", "/a"), meta("POST", "/b")];
-        let b = [meta("POST", "/b"), meta("GET", "/a")];
-        assert_eq!(
-            route_metas_version_hash(&a),
-            route_metas_version_hash(&b)
-        );
-        assert_ne!(
-            route_metas_version_hash(&a),
-            route_metas_version_hash(&[meta("GET", "/a")])
-        );
-    }
-
-    #[test]
-    fn route_meta_hash_changes_with_group() {
-        let base = [meta("GET", "/a")];
-        let mut moved = base;
-        moved[0].group = "外部服务路由/另一组";
-        assert_ne!(
-            route_metas_version_hash(&base),
-            route_metas_version_hash(&moved)
-        );
+    fn route_specs_are_plain_method_and_template() {
+        let specs = [spec("GET", "/a"), spec("POST", "/b")];
+        assert_eq!(specs[0].method, "GET");
+        assert_eq!(specs[1].template, "/b");
     }
 }
