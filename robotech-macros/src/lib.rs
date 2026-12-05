@@ -1,3 +1,9 @@
+//! `robotech-macros` 是 proc-macro crate：它的宏不能像普通库那样在自身 doctest 里
+//! `use` 进来，展开结果又依赖 `robotech` 运行时提供的类型与 derive。因此本 crate
+//! 的文档示例都是**语法示意**，统一标为 `rust,ignore`，不参与编译。
+//! 「宏展开确实能编译」由 `robotech-tests/tests/` 和各业务仓的集成测试保证 ——
+//! 改宏时跑 `cargo test --workspace`，不要把这里的示例当成编译保护。
+
 mod api_client;
 mod bootstrap;
 mod dao;
@@ -29,7 +35,8 @@ use syn::{parse_macro_input, DeriveInput, ItemEnum, ItemFn, ItemStruct};
 /// 属性宏：在进入方法时使用 log 库记录方法名、参数及参数值
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// // 使用默认 debug 级别
 /// #[log_call]
 /// fn add(a: i32, b: i32) -> i32 {
@@ -64,7 +71,8 @@ pub fn log_call(args: TokenStream, input: TokenStream) -> TokenStream {
 /// 自动选择对应的迁移目录（`migrations/mysql`、`migrations/pgsql`、`migrations/sqlite`）。
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// async fn migrate_db(db_url: String) -> anyhow::Result<()> {
 ///     db_migrate!(db_url);
 ///     Ok(())
@@ -111,7 +119,8 @@ pub fn bootstrap(args: TokenStream) -> TokenStream {
 /// 属性宏：为XxxDto结构体自动生成XxxAddDto、XxxModifyDto、XxxSaveDto
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// #[crud_dto]
 /// pub struct OssBucketDto {
 ///     /// 名称
@@ -146,7 +155,8 @@ pub fn crud_dto(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - `#[serde_as(as = "String")]` - 避免 JS 精度丢失
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// #[vo]
 /// pub struct StudentVo {
 ///     /// ID
@@ -159,7 +169,8 @@ pub fn crud_dto(args: TokenStream, input: TokenStream) -> TokenStream {
 /// ```
 ///
 /// 上述代码会被展开为：
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// #[skip_serializing_none]
 /// #[derive(o2o, ToSchema, Debug, Serialize, Clone)]
 /// #[from_owned(Model)]
@@ -186,7 +197,8 @@ pub fn vo(args: TokenStream, input: TokenStream) -> TokenStream {
 /// 属性宏：为DAO结构体生成标准的CRUD方法
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// // 生成所有方法
 /// #[dao(all)]
 /// pub struct MyDao;
@@ -218,7 +230,8 @@ pub fn dao(args: TokenStream, input: TokenStream) -> TokenStream {
 /// 此宏会自动处理数据库连接逻辑，用户只需编写返回语句
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// #[db_unwrap]
 /// pub async fn get_by_name<C>(name: &str, db: Option<&C>) -> Result<Ro<OssBucketVo>, SvcError>
 /// where
@@ -259,7 +272,8 @@ pub fn db_unwrap(args: TokenStream, input: TokenStream) -> TokenStream {
 /// 使用前提：项目中需存在与结构体名称对应的 `dto`、`dao`、`mo`、`vo` 模块。
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// #[svc]
 /// pub struct OssBucketSvc;
 /// ```
@@ -285,7 +299,8 @@ pub fn svc(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - 通用：`id = "主键列"`
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// #[sortable(kind = "flat", table = "adm_role", group = "group_id")]
 /// pub struct AdmRoleSvc;
 ///
@@ -310,7 +325,8 @@ pub fn sortable(args: TokenStream, input: TokenStream) -> TokenStream {
 /// 使用前提：项目中需存在与结构体名称对应的 `dto`、`svc`、`vo` 模块。
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// #[ctrl]
 /// pub struct OssBucketCtrl;
 /// ```
@@ -336,7 +352,8 @@ pub fn ctrl(args: TokenStream, input: TokenStream) -> TokenStream {
 /// 两条路由，否则路由模板清单会漏登记方法。
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// #[router(crud, routes[("/hello", get(hello))])]
 /// pub struct OssBucketRouter;
 /// ```
@@ -357,7 +374,8 @@ pub fn router(args: TokenStream, input: TokenStream) -> TokenStream {
 /// `#[utoipa::path]` 标注的接口函数名），不可省略。
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// #[api_doc(add, modify, get_by_id, page_by_query_dto)]
 /// pub struct OssBucketApiDoc;
 /// ```
@@ -378,7 +396,8 @@ pub fn api_doc(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - 生成的 getter 和 setup 函数命名也据此推导：`get_msg_api_client()`、`setup_msg_api_client()`
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// #[api_client]
 /// pub struct OssApiClient {
 ///     pub file_client: OssFileApiClient,
@@ -396,7 +415,8 @@ pub fn api_client(_args: TokenStream, input: TokenStream) -> TokenStream {
 /// 用于构建包含当前用户 ID 的请求头，避免在每个方法中重复编写 header 构建逻辑。
 ///
 /// # 使用示例
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// use robotech::macros::feign_client;
 ///
 /// #[feign_client]
@@ -406,7 +426,8 @@ pub fn api_client(_args: TokenStream, input: TokenStream) -> TokenStream {
 /// ```
 ///
 /// 展开后会生成：
-/// ```
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// impl OssFileApiClient {
 ///     fn build_headers(
 ///         current_user_id: u64,

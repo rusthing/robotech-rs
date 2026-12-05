@@ -20,7 +20,8 @@ impl syn::parse::Parse for MigrateArgs {
 /// 声明宏：生成数据库迁移方法
 ///
 /// # 使用示例
-/// ```rust
+/// ```rust,ignore
+/// // 语法示意，不参与编译（见 crate 文档：编译覆盖在 robotech-tests/tests/）
 /// // 基本用法（支持 MySQL、PostgreSQL、SQLite）
 /// db_migrate!();
 ///
