@@ -6,6 +6,7 @@ use crate::micro_svc::fetch_configs;
 use crate::micro_svc::{MICRO_SVC_CONFIG_KEY, MicroSvcConfig, get_hub_client, setup_hub_client};
 use config::builder::DefaultState;
 use config::{Config, ConfigBuilder};
+use std::collections::HashMap;
 use std::path::Path;
 #[cfg(any(feature = "config-center", feature = "registry-center"))]
 use tracing::{debug, error, warn};
@@ -14,6 +15,47 @@ use tracing::{debug, error, warn};
 ///
 /// 配置操作统一返回的错误类型，错误变体为 [`CfgError`]。
 pub type Result<T> = core::result::Result<T, CfgError>;
+
+/// # 一次配置加载所读到的**配置原文**，按 `data_id` 索引
+///
+/// 只包含从配置中心取回的配置项（含「后端不可用、回退本地快照」的那部分）；
+/// 只读本地文件时不进这里。于是它回答的是一个非常具体的问题：
+/// **这一份配置里，每一个 key 的原始字节是什么。**
+///
+/// ## 为什么要把原文留下来
+///
+/// 配置加载完就只剩解析后的结构体了，而结构体的形状取决于**编译进本进程的那份
+/// 结构体定义**。任何「跨进程核对配置是否一致」的需求（发布回执、配置审计、
+/// 灰度对账）都会因此变成「两个进程的同一份结构体是否逐字段相同」——一边改了
+/// 字段、另一边没重新编译，比对就永远不相等，而且不报错。
+///
+/// 摘要原文则跨进程、跨版本、跨语言都成立：同一串字节在任何地方都是同一个哈希。
+/// 框架这里只负责把原文交出来，**怎么算摘要、拿它比什么，由调用方决定**——
+/// 框架不引入哈希算法，也不假设谁要用它。
+///
+/// ## 取用
+///
+/// ```ignore
+/// // 本服务的配置项（`{svc-name}.{format}`）原文
+/// let raw = sources.get(hub_client.app_config_data_id());
+/// ```
+pub type ConfigSources = HashMap<String, String>;
+
+/// # 一次配置构建的产物
+///
+/// 由 [`build_cfg`] 返回。三个字段是一起产生的：`config` 是解析后的合并结果，
+/// `files` 是参与监听的本地文件，`sources` 是本次读到的配置中心原文。
+///
+/// 拆成结构体而不是元组：以后再加一项（例如「哪些配置项来自快照」）不用把每个
+/// 调用方的解构再改一遍。
+pub struct BuiltCfg {
+    /// 合并了本地文件、配置中心与 `APP_*` 环境变量之后的配置对象
+    pub config: Config,
+    /// 登记监听的本地配置文件路径（不存在也登记，便于之后补文件触发热更新）
+    pub files: Vec<String>,
+    /// 本次从配置中心读到的配置原文；未接入配置中心时为空
+    pub sources: ConfigSources,
+}
 
 /// # 构建应用配置
 ///
@@ -29,7 +71,8 @@ pub type Result<T> = core::result::Result<T, CfgError>;
 /// * `cfg_file_path` - 可选的显式配置文件路径，指定后不再按目录查找默认配置
 ///
 /// ## 返回值
-/// 返回构建完成的 `Config` 对象与已加载的配置文件路径列表
+/// 返回 [`BuiltCfg`]：构建完成的 `Config`、已加载的配置文件路径列表，
+/// 以及本次从配置中心读到的配置原文
 ///
 /// ## 错误
 /// 配置文件构建失败时返回 `CfgError::Build`；反序列化失败时返回 `CfgError::Deserialize`
@@ -42,7 +85,9 @@ pub async fn build_cfg(
     _app_file_name_without_ext: Option<&str>,
     cfg_file_name_without_ext: &str,
     cfg_file_path: Option<String>,
-) -> Result<(Config, Vec<String>)> {
+) -> Result<BuiltCfg> {
+    // 本次从配置中心读到的原文。整函数内只增不改，最后随结果一起交出去。
+    let mut sources = ConfigSources::new();
     // 先加载基础配置文件获取profile，后续根据profile加载对应的配置文件
     let config_builder = Config::builder();
     let (config_builder, ..) = add_cfg_files(
@@ -130,6 +175,10 @@ pub async fn build_cfg(
                         );
                     }
                     for item in outcome.items {
+                        // 先把原文记下来再消费掉它：`add_source` 拿走的只是内容，
+                        // 之后这里就只剩「配置对象」了，再想还原「哪个 key 是什么原文」
+                        // 只能再读一次配置中心——那是另一次读取，可能已经不是这一份。
+                        sources.insert(item.key.data_id.clone(), item.content.clone());
                         // 如果是 refresh-scope key，直接以 TOML 格式注入到 [refresh-scope] 段落下
                         if let Ok(hub_client) = get_hub_client()
                             && hub_client.is_refresh_scope_key(&item.key.data_id)
@@ -162,7 +211,11 @@ pub async fn build_cfg(
 
     let config = config_builder.build().map_err(CfgError::Build)?;
 
-    Ok((config, files))
+    Ok(BuiltCfg {
+        config,
+        files,
+        sources,
+    })
 }
 
 /// # 反序列化配置对象

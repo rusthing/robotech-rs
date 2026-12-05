@@ -422,9 +422,12 @@ impl LogWatcher {
 
 /// 构建日志配置对象。
 ///
-/// 仅构建日志配置（`log` 配置文件），不涉及配置中心初始化。
+/// 仅构建日志配置（`log` 配置文件），不涉及配置中心初始化——因此这里也拿不到
+/// 配置原文，`sources` 恒为空，直接丢掉。
 async fn build_log_cfg(app_dir: &PathBuf) -> crate::cfg::Result<(Config, Vec<String>)> {
-    build_cfg(app_dir, "LOG", None, "log", None).await
+    build_cfg(app_dir, "LOG", None, "log", None)
+        .await
+        .map(|built| (built.config, built.files))
 }
 
 /// 解析日志文件名时间戳使用的时区。

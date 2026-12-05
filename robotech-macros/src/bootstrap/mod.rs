@@ -99,7 +99,9 @@ pub fn bootstrap_macro(args: BootstrapArgs) -> TokenStream {
             let app_watcher: AppWatcher<#app_config_type> = AppWatcher::new(
                 config_file_path,
                 log_watcher.config_changed_tx.clone(),
-                move |app_config: Arc<#app_config_type>, changed| async move {
+                // 第三个参数是「这次加载读到的配置中心原文」，通用的 `setup()` 用不上；
+                // 需要它的服务（例如要上报「跑的是哪一版配置」的网关）不走 `bootstrap!`。
+                move |app_config: Arc<#app_config_type>, changed, _sources| async move {
                     let changed = Some(changed);
                     setup(&app_config, &changed, port, old_pid).await?;
                     info!("重新加载配置成功");

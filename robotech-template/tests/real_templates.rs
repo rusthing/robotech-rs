@@ -132,7 +132,6 @@ fn sos_templates_render() {
         ("alertId", "A-1"),
         ("eventCode", "dtw.locator.sos"),
         ("locatorCode", "L001"),
-        ("alertStatus", "active"),
         ("floor", "3F"),
         ("lon", "113.9"),
         ("lat", "22.5"),
@@ -152,7 +151,7 @@ fn sos_templates_render() {
     let ext = render(SOS_EXT, &vars);
     assert_eq!(
         ext,
-        r#"{"alertId":"A-1","eventCode":"dtw.locator.sos","locatorCode":"L001","status":"active","lon":"113.9","lat":"22.5","floor":"3F","unityX":null,"unityY":null,"unityZ":null,"bindTargetType":"1","bindTargetId":"1","triggerTimestamp":"2025-01-01 08:00:00","positionTimestamp":"1735689600000"}"#
+        r#"{"alertId":"A-1","eventCode":"dtw.locator.sos","locatorCode":"L001","lon":"113.9","lat":"22.5","floor":"3F","unityX":null,"unityY":null,"unityZ":null,"bindTargetType":"1","bindTargetId":"1","triggerTimestamp":"2025-01-01 08:00:00","positionTimestamp":"1735689600000"}"#
     );
     assert_json(&ext, |v| {
         assert_eq!(v["alertId"], "A-1");

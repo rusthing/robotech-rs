@@ -1,5 +1,5 @@
 use crate::app::AppError;
-use crate::cfg::{BaseConfig, CfgError, build_cfg, deserialize_config};
+use crate::cfg::{BaseConfig, CfgError, ConfigSources, build_cfg, deserialize_config};
 use crate::env::{APP_ENV, AppEnv, EnvError};
 use crate::log::LogConfig;
 #[cfg(feature = "config-center")]
@@ -33,6 +33,14 @@ where
     _cfg_file_watcher: FileWatcher,
     _app_file_watcher: FileWatcher,
     pub app_config: Arc<T>,
+    /// 启动这一次加载所读到的**配置中心原文**（`data_id` → 原文）
+    ///
+    /// 注意它是「启动时那一份」，热更新不会改这里的值；每次热更新的那一份随
+    /// `on_change` 的第三个参数交出去。要回答「进程现在跑的是哪个版本的配置」，
+    /// 用回调给的那份，不要用这个字段。
+    ///
+    /// 只读本地文件（没接配置中心）时为空。
+    pub config_sources: Arc<ConfigSources>,
     watch_join_handle: tokio::task::JoinHandle<()>,
 }
 
@@ -61,7 +69,8 @@ where
     /// ## 参数
     /// * `config_file_path` - 可选的自定义配置文件路径
     /// * `log_config_changed_tx` - 日志配置变更通知发送端
-    /// * `on_change` - 应用配置变更时的回调函数
+    /// * `on_change` - 应用配置变更时的回调函数；第三个参数是**这一次加载读到的
+    ///   配置中心原文**，需要向外部核对「跑的是哪一版配置」时用它
     ///
     /// ## 返回值
     /// 返回 `Ok(AppWatcher<T>)`，持有最新的应用配置与后台监听任务；
@@ -72,7 +81,7 @@ where
         mut on_change: F,
     ) -> Result<Self>
     where
-        F: FnMut(Arc<T>, HashMap<String, Value>) -> Fut + Send + 'static,
+        F: FnMut(Arc<T>, HashMap<String, Value>, Arc<ConfigSources>) -> Fut + Send + 'static,
         Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let AppEnv {
@@ -81,7 +90,7 @@ where
             app_file_name_without_ext,
             ..
         } = APP_ENV.get().ok_or(EnvError::GetAppEnv())?;
-        let (config, files) =
+        let (config, files, sources) =
             build_app_cfg(config_file_path.clone(), app_dir, app_file_name_without_ext).await?;
         let base_config: BaseConfig = config
             .clone()
@@ -94,16 +103,19 @@ where
         let app_config: T = deserialize_config::<T>(config.clone()).await?;
 
         let last_config = Arc::new(ArcSwap::from_pointee(config.clone()));
-        let (config_changed_tx, mut config_changed_rx) =
-            watch::channel((app_config.clone(), HashMap::new()));
+        let (config_changed_tx, mut config_changed_rx) = watch::channel((
+            app_config.clone(),
+            HashMap::new(),
+            Arc::new(sources.clone()),
+        ));
         // let app_config_clone = app_config.clone();
         let watch_join_handle = tokio::spawn(async move {
             info!("watching app config...");
             loop {
                 match config_changed_rx.changed().await {
                     Ok(_) => {
-                        let (app_config, changed) = config_changed_rx.borrow().clone();
-                        if let Err(e) = on_change(Arc::new(app_config), changed).await {
+                        let (app_config, changed, sources) = config_changed_rx.borrow().clone();
+                        if let Err(e) = on_change(Arc::new(app_config), changed, sources).await {
                             error!("handle config change error: {e:?}");
                             break;
                         }
@@ -134,7 +146,8 @@ where
                 Box::pin(async move {
                     let old_config = last_config.load_full();
                     match build_app_cfg(config_file_path, &app_dir, &app_name).await {
-                        Ok((new_config, _)) => {
+                        Ok((new_config, _, sources)) => {
+                            let sources = Arc::new(sources);
                             let changed = diff_config(&old_config, &new_config);
                             if !changed.is_empty() {
                                 info!("app config changed: {:?}", changed);
@@ -159,9 +172,11 @@ where
 
                                 match deserialize_config::<T>(new_config).await {
                                     Ok(app_config) => {
-                                        if let Err(e) =
-                                            config_changed_tx.send((app_config, changed))
-                                        {
+                                        if let Err(e) = config_changed_tx.send((
+                                            app_config,
+                                            changed,
+                                            Arc::clone(&sources),
+                                        )) {
                                             error!("send config changed error: {:?}", e);
                                         }
                                     }
@@ -200,6 +215,7 @@ where
 
         Ok(Self {
             app_config: Arc::new(app_config.clone()),
+            config_sources: Arc::new(sources),
             watch_join_handle,
             _cfg_file_watcher,
             _app_file_watcher,
@@ -210,12 +226,15 @@ where
 /// 构建应用配置对象。
 ///
 /// 加载应用配置文件，并从环境变量（前缀 `APP`）中覆盖配置项。
+///
+/// ## 返回值
+/// `(Config, 本地配置文件列表, 配置中心原文)`；第三项在未接入配置中心时为空
 async fn build_app_cfg(
     config_file_path: Option<String>,
     app_dir: &PathBuf,
     app_file_name_without_ext: &str,
-) -> crate::cfg::Result<(Config, Vec<String>)> {
-    let (config, files) = build_cfg(
+) -> crate::cfg::Result<(Config, Vec<String>, ConfigSources)> {
+    let built = build_cfg(
         app_dir,
         "APP",
         Some(app_file_name_without_ext),
@@ -227,9 +246,9 @@ async fn build_app_cfg(
     // 刷新信号配置随应用配置一并加载：首次启动与热更新都经过这里，
     // 因此 `[refresh] probe-interval` 的修改无需重启即可在下一轮探活生效
     #[cfg(feature = "refresh")]
-    crate::refresh::load_config(&config);
+    crate::refresh::load_config(&built.config);
 
-    Ok((config, files))
+    Ok((built.config, built.files, built.sources))
 }
 
 /// 注册配置中心变更监听。HubClient 重建后需要重新调用此函数。
