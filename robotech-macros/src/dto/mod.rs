@@ -1096,6 +1096,17 @@ fn generate_into_attr(field: &Field) -> Attribute {
                                             #[into(match ~ {Some(v)=>ActiveValue::Set(v),None=>ActiveValue::NotSet})]
                                         )
                                     }
+                                    "f64" | "f32" => {
+                                        // Option<Option<f64>> -> ActiveValue<Option<Decimal>>
+                                        // 实体里 NUMERIC/DECIMAL 列是 `Decimal`，而
+                                        // `Decimal` 没实现 `From<f64>`（只有 `TryFrom`），
+                                        // 走默认的 `v.map(|x| x.into())` 会报 E0277。
+                                        // 与下面非 Option 的 f64 分支同一口径：非法值
+                                        // 退化成 0，Range 校验交给 `@range`。
+                                        syn::parse_quote!(
+                                            #[into(match ~ {Some(v)=>ActiveValue::Set(v.map(|x| sea_orm::prelude::Decimal::try_from(x).unwrap_or_default())),None=>ActiveValue::NotSet})]
+                                        )
+                                    }
                                     "Duration" => {
                                         // Option<Option<Duration>> -> ActiveValue<Option<String>>
                                         syn::parse_quote!(
