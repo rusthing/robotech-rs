@@ -179,7 +179,9 @@ impl DaoError {
     /// * `caps` - 正则表达式匹配结果，包含 `fk_table`、`fk_column`、`pk_table` 命名捕获组
     ///
     /// ## 返回值
-    /// 查询成功返回 `Ok(ForeignKey)`；注册表未初始化或未找到时返回 `Err(DaoError)`
+    /// 查询成功返回 `Ok(ForeignKey)`；注册表里没有这条外键时，用报错里解析到的
+    /// 表名与列名兜底构造一个（注释为空），调用方仍能看到「谁拦住了这次删除」；
+    /// 注册表未初始化时返回 `Err(DaoError)`
     fn parse_violate_fk(caps: Captures) -> Result<ForeignKey, DaoError> {
         let fk_table = caps["fk_table"].to_string();
         let fk_column = caps["fk_column"].to_string();
@@ -188,11 +190,20 @@ impl DaoError {
         let key = calc_key_of_foreign_key(&fk_table, &fk_column, &pk_table);
 
         let foreign_key = match get_from_foreign_keys(&key) {
-            Ok(Some(foreign_key)) => foreign_key,
+            Ok(Some(foreign_key)) => foreign_key.clone(),
             Ok(None) => {
-                return Err(DaoError::from(anyhow!(format!(
-                    "获取foreign key列表错误: {key}不存在"
-                ))))?;
+                // 注册表里没有这条外键：要么实体 DAO 没声明 `foreign_keys`，要么库里
+                // 的约束比模型多一条。表名与列名都是数据库在报错里直接给的，照实
+                // 拼一条出来，错误仍然是「删除/插入违反了外键约束 + 是谁挡的」；
+                // 退化成「{key}不存在」只会把真正的冲突藏起来，调用方既看不到
+                // 哪张表拦的，也没法据此处理。
+                return Ok(ForeignKey::builder()
+                    .fk_table(fk_table)
+                    .fk_table_comment(String::new())
+                    .fk_column(fk_column)
+                    .pk_table(pk_table)
+                    .pk_table_comment(String::new())
+                    .build());
             }
             Err(e) => {
                 return Err(DaoError::from(anyhow!(format!(
@@ -201,7 +212,7 @@ impl DaoError {
             }
         };
 
-        Ok(foreign_key.clone())
+        Ok(foreign_key)
     }
 
     /// 将外键约束违反匹配结果转换为 `InsertViolateFk` 错误
@@ -264,5 +275,25 @@ mod tests {
     fn delete_violate_fk_ignores_irrelevant_message() {
         let msg = debug_view(r#"duplicate key value violates unique constraint "ak_geo_coord""#);
         assert!(REGEX_DELETE_VIOLATE_FK_POSTGRES.captures(&msg).is_none());
+    }
+
+    /// 注册表里没有这条外键时必须兜底：表名与列名是数据库在报错里给的，照实
+    /// 拼出来仍能说清「是哪张表的哪一列挡住了删除」。退化成「{key}不存在」会把
+    /// 真正的冲突藏起来，调用方连是哪张表都看不到。
+    #[test]
+    fn delete_violate_fk_falls_back_when_not_registered() {
+        // 已初始化就说明别的测试先跑过，注册表同样可用
+        let _ = crate::dao::init_foreign_keys();
+        let msg = debug_view(
+            r#"update or delete on table "alarm_alert" violates RESTRICT setting of foreign key constraint "fk_alert_id__from__alarm_alert" on table "alarm_event_log""#,
+        );
+        let caps = REGEX_DELETE_VIOLATE_FK_POSTGRES
+            .captures(&msg)
+            .expect("on delete restrict 的报错应能匹配");
+
+        let text = DaoError::parse_delete_violate_fk(caps).to_string();
+        assert!(text.contains("alarm_event_log"), "要能看出谁拦的: {text}");
+        assert!(text.contains("alert_id"), "要能看出拦在哪一列: {text}");
+        assert!(!text.contains("不存在"), "不该退化成「键不存在」: {text}");
     }
 }
