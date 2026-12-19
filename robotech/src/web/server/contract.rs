@@ -551,7 +551,7 @@ impl ContractDoc {
         let mut components = Components::new();
         let mut schema_collisions = 0usize;
         for build_api_doc in API_DOC_SLICE.iter() {
-            let (_, api) = build_api_doc();
+            let api = build_api_doc();
             doc.paths.merge(api.paths);
             if let Some(module_components) = api.components {
                 schema_collisions += merge_components(&mut components, module_components);
@@ -837,8 +837,7 @@ mod tests {
     struct DemoApiDoc;
 
     #[distributed_slice(API_DOC_SLICE)]
-    static DEMO_API_DOC: fn() -> (Url<'static>, OpenApi) =
-        || (Url::from("/demo/openapi.json"), DemoApiDoc::openapi());
+    static DEMO_API_DOC: fn() -> OpenApi = DemoApiDoc::openapi;
 
     const DEMO_SPECS: &[RouteSpec] = &[
         RouteSpec {

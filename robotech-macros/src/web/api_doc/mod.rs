@@ -59,9 +59,7 @@ pub(crate) fn api_doc_macro(args: ApiDocArgs, input: ItemStruct) -> TokenStream 
     let len = struct_name_split.len();
     struct_name_split.truncate(len - 2);
     let module_name = struct_name_split.join("_").to_lowercase();
-    let url_path = struct_name_split.join("-").to_lowercase();
     let ctrl_module = format_ident!("{module_name}_ctrl");
-    let url_path = format!("/{url_path}/openapi.json");
 
     let paths: Vec<Ident> = args.paths.iter().map(|p| format_ident!("{}", p)).collect();
 
@@ -70,21 +68,14 @@ pub(crate) fn api_doc_macro(args: ApiDocArgs, input: ItemStruct) -> TokenStream 
         use linkme::distributed_slice;
         use robotech::web::API_DOC_SLICE;
         use utoipa::OpenApi;
-        use utoipa_swagger_ui::Url;
 
         #[derive(OpenApi)]
         #[openapi(paths(#(#paths),*))]
         pub struct #struct_name;
 
         #[distributed_slice(API_DOC_SLICE)]
-        static BUILD_API_DOC_FN: fn() -> (Url<'static>, utoipa::openapi::OpenApi) = build_api_doc;
-
-        fn build_api_doc() -> (Url<'static>, utoipa::openapi::OpenApi) {
-            (
-                #url_path.into(),
-                #struct_name::openapi(),
-            )
-        }
+        static BUILD_API_DOC_FN: fn() -> utoipa::openapi::OpenApi =
+            <#struct_name as utoipa::OpenApi>::openapi;
     };
 
     // 调试：打印完整展开的代码

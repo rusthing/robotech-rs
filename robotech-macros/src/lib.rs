@@ -18,19 +18,19 @@ mod vo;
 mod web;
 
 use crate::api_client::api_client_macro;
-use crate::bootstrap::{bootstrap_macro, BootstrapArgs};
-use crate::dao::{dao_macro, DaoArgs};
+use crate::bootstrap::{BootstrapArgs, bootstrap_macro};
+use crate::dao::{DaoArgs, dao_macro};
 use crate::db::MigrateArgs;
 use crate::dic::dic_macro;
-use crate::dto::{crud_dto_macro, CrudDtoArgs};
+use crate::dto::{CrudDtoArgs, crud_dto_macro};
 use crate::feign::feign_macro;
-use crate::log::{log_call_macro, LogCallArgs};
-use crate::sort::{sortable_macro, SortableArgs};
-use crate::svc::{db_unwrap_macro, svc_macro, DbUnwrapArgs, SvcArgs};
-use crate::vo::{vo_macro, VoArgs};
-use crate::web::{api_doc_macro, ctrl_macro, router_macro, ApiDocArgs, CtrlArgs, RouterArgs};
+use crate::log::{LogCallArgs, log_call_macro};
+use crate::sort::{SortableArgs, sortable_macro};
+use crate::svc::{DbUnwrapArgs, SvcArgs, db_unwrap_macro, svc_macro};
+use crate::vo::{VoArgs, vo_macro};
+use crate::web::{ApiDocArgs, CtrlArgs, RouterArgs, api_doc_macro, ctrl_macro, router_macro};
 use proc_macro::TokenStream;
-use syn::{parse_macro_input, DeriveInput, ItemEnum, ItemFn, ItemStruct};
+use syn::{DeriveInput, ItemEnum, ItemFn, ItemStruct, parse_macro_input};
 
 /// 属性宏：在进入方法时使用 log 库记录方法名、参数及参数值
 ///
@@ -368,7 +368,8 @@ pub fn router(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// 该宏会解析结构体名称（必须是 `XxxApiDoc` 形式的大驼峰命名），生成一个
 /// 派生 `utoipa::OpenApi` 的文档结构体，并通过 `linkme::distributed_slice`
-/// 注册到 `robotech::web::API_DOC_SLICE`，文档地址为 `/xxx/yyy/openapi.json`。
+/// 注册到 `robotech::web::API_DOC_SLICE`，与服务内其余模块合并成一份服务级契约文档
+/// （`/{service}/openapi.json`）。模块本身不再拥有对外地址。
 ///
 /// 宏参数为逗号分隔的 OpenAPI path 标识符列表（对应 `XxxCtrl` 中由
 /// `#[utoipa::path]` 标注的接口函数名），不可省略。

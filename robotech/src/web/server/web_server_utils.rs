@@ -22,7 +22,6 @@ use tokio::time::timeout;
 use tower_http::trace::TraceLayer;
 use tracing::{debug, error, info};
 use utoipa::openapi::OpenApi;
-use utoipa_swagger_ui::Url;
 use wheel_rs::config_utils::has_config_changed;
 use wheel_rs::ipnet_utils::get_local_ip;
 use wheel_rs::process::terminate_process;
@@ -37,11 +36,14 @@ pub static ROUTER_SLICE: [fn() -> Router];
 /// # API 文档注册切片
 ///
 /// 通过 `#[distributed_slice]` 注册的 API 文档（OpenApi）构建函数集合，用于聚合各模块的
-/// `#[utoipa::path]` 片段。`setup_web_server` 会把它们合并成**一份服务级契约文档**：
-/// 元组里的 URL 只作为模块标识保留，不再单独对外暴露，
+/// `#[utoipa::path]` 片段。`setup_web_server` 会把它们合并成**一份服务级契约文档**，
 /// 对外只提供 `/_meta/contract` 与 `/{service}/openapi.json`。
+///
+/// 这里没有"模块地址"这个概念：模块只存在于文档内部的 `x-robotech` 来源标注里，
+/// 按路由形状推导。早期切片是 `fn() -> (Url, OpenApi)`，那个 `Url` 在服务级契约之后
+/// 已成为死值——留着它等于允许有人再挂一个对外地址，所以直接拿掉。
 #[distributed_slice]
-pub static API_DOC_SLICE: [fn() -> (Url<'static>, OpenApi)];
+pub static API_DOC_SLICE: [fn() -> OpenApi];
 
 /// # 业务路由中间件注册切片
 ///
