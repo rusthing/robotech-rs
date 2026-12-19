@@ -1,6 +1,6 @@
+use crate::web::HealthCheckConfig;
 use crate::web::cors::CorsConfig;
 use crate::web::https::HttpsConfig;
-use crate::web::HealthCheckConfig;
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -11,6 +11,22 @@ use wheel_rs::urn_utils::Urn;
 ///
 /// 配置文件中的 `web` 段，用于判断 Web 配置是否发生变化。
 pub const WEB_SERVER_CONFIG_KEY: &str = "web";
+
+/// # OpenAPI 文档视图（Swagger UI）的暴露方式
+///
+/// 契约文档本身（`/_meta/contract`、`/{service}/openapi.json`）不受这里影响，
+/// 始终随业务中间件暴露；这里只决定人读的 Swagger UI 页面挂不挂、挂在哪个策略下。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OpenApiUiMode {
+    /// 不挂载，`/swagger-ui` 直接 404
+    Off,
+    /// 只允许回环地址访问（默认）：生产网关打不进来，本机/跳板机可用
+    #[default]
+    Local,
+    /// 与业务路由同策略（落在 `ROUTER_LAYER_SLICE` 覆盖范围内，登录可见）
+    Authn,
+}
 
 /// # Web 服务器配置
 ///
@@ -69,6 +85,10 @@ pub struct WebServerConfig {
     #[serde(default)]
     pub health_check: HealthCheckConfig,
 
+    /// OpenAPI 文档视图（Swagger UI）的暴露方式(默认仅本地)
+    #[serde(default)]
+    pub openapi_ui: OpenApiUiMode,
+
     /// 等待新服务器启动就绪的超时时间
     #[serde(with = "duration_serde", default = "start_wait_timeout_default")]
     pub start_wait_timeout: Duration,
@@ -107,6 +127,7 @@ impl Default for WebServerConfig {
             log_enabled: false,
             cors: None,
             health_check: HealthCheckConfig::default(),
+            openapi_ui: OpenApiUiMode::default(),
             start_wait_timeout: start_wait_timeout_default(),
             start_retry_interval: start_retry_interval_default(),
             terminate_old_app_wait_timeout: terminate_old_app_wait_timeout_default(),

@@ -4,7 +4,8 @@ use crate::web::middleware::{
     ip_ban_middleware, local_only_middleware, local_only_urns_middleware,
 };
 use crate::web::{
-    HttpsConfig, WEB_SERVER_CONFIG_KEY, WebServerConfig, WebServerError, build_cors, build_https,
+    HttpsConfig, OpenApiUiMode, WEB_SERVER_CONFIG_KEY, WebServerConfig, WebServerError, build_cors,
+    build_https, contract_router, init_contract_doc, openapi_router, swagger_router,
 };
 use axum::{Router, debug_handler, middleware, routing::get};
 use config::Value;
@@ -21,7 +22,7 @@ use tokio::time::timeout;
 use tower_http::trace::TraceLayer;
 use tracing::{debug, error, info};
 use utoipa::openapi::OpenApi;
-use utoipa_swagger_ui::{SwaggerUi, Url};
+use utoipa_swagger_ui::Url;
 use wheel_rs::config_utils::has_config_changed;
 use wheel_rs::ipnet_utils::get_local_ip;
 use wheel_rs::process::terminate_process;
@@ -35,8 +36,10 @@ pub static ROUTER_SLICE: [fn() -> Router];
 
 /// # API 文档注册切片
 ///
-/// 通过 `#[distributed_slice]` 注册的 API 文档（OpenApi）构建函数集合，
-/// 用于聚合各模块的 Swagger UI 文档。
+/// 通过 `#[distributed_slice]` 注册的 API 文档（OpenApi）构建函数集合，用于聚合各模块的
+/// `#[utoipa::path]` 片段。`setup_web_server` 会把它们合并成**一份服务级契约文档**：
+/// 元组里的 URL 只作为模块标识保留，不再单独对外暴露，
+/// 对外只提供 `/_meta/contract` 与 `/{service}/openapi.json`。
 #[distributed_slice]
 pub static API_DOC_SLICE: [fn() -> (Url<'static>, OpenApi)];
 
@@ -106,14 +109,81 @@ pub struct RouteSpec {
 #[distributed_slice]
 pub static ROUTE_SPEC_SLICE: [fn() -> &'static [RouteSpec]];
 
+/// # 运行期声明的路由事实
+///
+/// `#[router]` 的清单是编译期静态的；但有些路由**只能运行期才有**——路径来自配置
+/// （`msg.ws.path`）、或者处理器需要构造期参数，只能手写一棵 `Router` 塞进
+/// [`ROUTER_SLICE`]。这类路由如果不额外声明，就会从契约文档、覆盖率、权限声明校验
+/// 里整条消失：网关按前缀照常转发，权限表里却没有它，`enforce` 一开就是 401。
+///
+/// 所以手写路由必须调 [`declare_route`] 把同一份事实说一遍。`ROUTER_SLICE` 的构建
+/// 发生在 `init_contract_doc()` 之前，声明能赶上契约视图的第一次构建。
+static RUNTIME_ROUTES: std::sync::LazyLock<std::sync::Mutex<Vec<RouteSpec>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+/// # 声明一条运行期路由
+///
+/// `#[router]` 之外手写 `Router` 时，为每条路由调用一次，`template` 用服务内路径
+/// （`/msg/ws`），与宏产出的形状一致：`{id}` 这类参数段保留原样。
+///
+/// 幂等：同一 `(方法, 路径)` 重复声明只会记一条——配置热更新会重建 `Router`，
+/// 重建时重复调用不该让路由表翻倍。字符串会泄漏到进程结束（数量有上限：等于手写
+/// 路由条数），这是把配置值变成 `'static` 的唯一办法。
+pub fn declare_route(method: &str, template: &str) {
+    let spec = RouteSpec {
+        method: Box::leak(method.to_ascii_uppercase().into_boxed_str()),
+        template: Box::leak(template.to_string().into_boxed_str()),
+    };
+    match RUNTIME_ROUTES.lock() {
+        Ok(mut routes) => {
+            if !routes.contains(&spec) {
+                routes.push(spec);
+            }
+        }
+        Err(error) => {
+            let mut routes = error.into_inner();
+            if !routes.contains(&spec) {
+                routes.push(spec);
+            }
+        }
+    }
+}
+
 /// # 收集进程内全部已注册路由事实
 ///
-/// 顺序由链接顺序决定，调用方需要稳定顺序时自行排序。
+/// 顺序由链接顺序决定（运行期声明排在静态清单之后），调用方需要稳定顺序时自行排序。
+/// 同一 `(方法, 路径)` 只保留首次出现——宏与 [`declare_route`] 都声明了同一条时，
+/// 契约视图不该把它算两次。
 pub fn collect_route_specs() -> Vec<RouteSpec> {
-    ROUTE_SPEC_SLICE
-        .iter()
-        .flat_map(|entry| entry().iter().copied())
-        .collect()
+    let runtime = RUNTIME_ROUTES
+        .lock()
+        .map(|routes| routes.clone())
+        .unwrap_or_else(|error| error.into_inner().clone());
+    merge_specs(
+        ROUTE_SPEC_SLICE
+            .iter()
+            .flat_map(|entry| entry().iter().copied()),
+        runtime,
+    )
+}
+
+/// # 合并静态清单与运行期声明
+///
+/// 纯函数：`(方法, 路径)` 首次出现为准，后者只补漏。抽出来是为了让「去重与合并」
+/// 能被单独验证——运行期声明是进程级全局状态，在测试里往里塞路由会和同进程其他
+/// 测试的「本服务恰好 N 条」断言互相污染，只能测纯逻辑。
+fn merge_specs(
+    static_specs: impl IntoIterator<Item = RouteSpec>,
+    runtime: Vec<RouteSpec>,
+) -> Vec<RouteSpec> {
+    let mut specs = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for spec in static_specs.into_iter().chain(runtime) {
+        if seen.insert((spec.method, spec.template)) {
+            specs.push(spec);
+        }
+    }
+    specs
 }
 
 /// # 依次应用业务路由中间件
@@ -259,6 +329,7 @@ pub async fn setup_web_server(
             log_enabled,
             cors: cors_config,
             health_check,
+            openapi_ui,
             start_wait_timeout,
             start_retry_interval,
             terminate_old_app_wait_timeout,
@@ -305,12 +376,28 @@ pub async fn setup_web_server(
         for build_router in ROUTER_SLICE.iter() {
             router = router.merge(build_router());
         }
+        // 契约视图先构建一次：覆盖率日志落在启动阶段，而不是第一个请求上。
+        init_contract_doc();
+        // 契约端点必须在业务中间件**之前**合并，才会落在业务鉴权覆盖范围内：
+        // * `/_meta/contract`、`/_meta/health`：目录读模型与健康摘要；
+        // * `/{service}/openapi.json`：机器读取的标准出口。
+        // 健康检查**不能**放在这里，它是启动自检与探针入口，请求不带业务头。
+        router = router.merge(contract_router()).merge(openapi_router());
+        // 人读的 Swagger UI：`authn` 模式下同样要落在业务中间件覆盖范围内，
+        // 因此在应用中间件之前合并；`local` 模式在中间件之后合并并自包一层仅本地访问。
+        let swagger = match openapi_ui {
+            OpenApiUiMode::Off => None,
+            OpenApiUiMode::Local | OpenApiUiMode::Authn => Some(swagger_router()),
+        };
+        if let (OpenApiUiMode::Authn, Some(swagger)) = (openapi_ui, swagger.as_ref()) {
+            router = router.merge(swagger.clone());
+        }
         // 业务可注册的全局路由中间件：只包住业务路由。
         //
         // 放在这里的三个原因：
         // 1. 健康检查是启动自检（wait_for_web_server_ready）和探针入口，请求不带业务头，
         //    被鉴权层包住会导致启动超时；
-        // 2. Swagger UI 属于开发者界面，是否鉴权由业务自行决定，框架不默认拦；
+        // 2. 契约端点 / `authn` 模式的 Swagger UI 已经在上面合并，需要被鉴权层包住；
         // 3. 位置在框架全局 layer（CORS / IP 拦截等）之内，预检请求不会走到这里。
         // 未匹配路径的 404 语义由注册项决定：用 route_layer 保持 404，用 layer 则会被一起包住。
         router = apply_router_layers(router, ROUTER_LAYER_SLICE.iter().copied());
@@ -323,14 +410,9 @@ pub async fn setup_web_server(
                 get(health).layer(axum::middleware::from_fn(local_only_middleware)),
             );
         }
-        // 集成 Swagger UI，访问 /swagger-ui 即可查看文档
-        let mut api_docs = vec![];
-        for init_api_doc in API_DOC_SLICE.iter() {
-            api_docs.push(init_api_doc());
-        }
-        if !api_docs.is_empty() {
-            let swagger_router: Router = SwaggerUi::new("/swagger-ui").urls(api_docs).into();
-            router = router.merge(swagger_router);
+        // 仅本地模式的 Swagger UI：自己包一层仅本地访问，不依赖 IP 名单是否配了。
+        if let (OpenApiUiMode::Local, Some(swagger)) = (openapi_ui, swagger) {
+            router = router.merge(swagger.layer(middleware::from_fn(local_only_middleware)));
         }
 
         // 添加日志中间件
@@ -884,5 +966,29 @@ mod tests {
         let specs = [spec("GET", "/a"), spec("POST", "/b")];
         assert_eq!(specs[0].method, "GET");
         assert_eq!(specs[1].template, "/b");
+    }
+
+    #[test]
+    fn runtime_routes_are_merged_without_duplicates() {
+        // 只测纯合并逻辑：`declare_route` 写的是进程级全局表，在测试里真塞一条会让
+        // 同进程其他用例的「本服务恰好 N 条」断言跟着变（契约文档是按全表算的）。
+        let static_specs = [
+            spec("GET", "/demo/user/page"),
+            spec("POST", "/demo/user/save"),
+        ];
+        let merged = merge_specs(
+            static_specs,
+            vec![
+                spec("GET", "/demo/user/page"),
+                spec("GET", "/msg/ws"),
+                spec("GET", "/msg/ws"),
+            ],
+        );
+        let templates: Vec<&str> = merged.iter().map(|item| item.template).collect();
+        assert_eq!(
+            templates,
+            vec!["/demo/user/page", "/demo/user/save", "/msg/ws"],
+            "重复的按首次出现保留，运行期声明排在静态清单之后"
+        );
     }
 }
