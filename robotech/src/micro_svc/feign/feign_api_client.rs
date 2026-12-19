@@ -1,16 +1,16 @@
+use crate::api::Ro;
 use crate::api_client::ApiAuthStrategy;
 use crate::api_client::ApiClientConfig;
 use crate::api_client::ApiClientError;
 use crate::api_client::ApiClientUtils;
+use crate::micro_svc::ServiceInstance;
 use crate::micro_svc::feign::load_balancer::{LoadBalancer, RoundRobinBalancer};
 use crate::micro_svc::feign::service_discovery::ServiceDiscovery;
-use crate::micro_svc::ServiceInstance;
 use crate::micro_svc::{ResolverEntry, resolver};
-use crate::api::Ro;
 use http::Method;
 use reqwest::header::HeaderMap;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex};
@@ -369,6 +369,42 @@ impl FeignApiClient {
         tracker.record_success(instance_id);
     }
 
+    /// # 出站签名：给携带身份头的内部调用补签
+    ///
+    /// 服务之间调用时带的 `X-User-Id` 是「我代表谁」。接收方开了
+    /// `[web.identity] mode = "enforce"` 之后，这个声称必须能校验，否则直连端口
+    /// 自写一个头就能冒充。签名统一在这里补，调用点不必逐个记住：`#[feign]`
+    /// 生成的客户端和手写的客户端都走这几个方法。
+    ///
+    /// 密钥取环境变量 [`INTERNAL_IDENTITY_KEY_ENV`]；没配就原样返回（本机开发）。
+    /// 只有「声称了身份」的请求才签名——不带身份头的请求本来就是机器/匿名语义。
+    fn sign_outbound(headers: Option<&HeaderMap>, method: &Method, uri: &str) -> Option<HeaderMap> {
+        use crate::identity::{
+            IDENTITY_SIGNATURE_HEADER, IDENTITY_TIMESTAMP_HEADER, INTERNAL_IDENTITY_KEY_ENV,
+            SESSION_ID_HEADER, USER_ID_HEADER, header_str, put_signature_headers,
+        };
+        let headers = headers?;
+        let mut out = headers.clone();
+        if header_str(&out, USER_ID_HEADER).is_none() && header_str(&out, SESSION_ID_HEADER).is_none()
+        {
+            return Some(out);
+        }
+        let Ok(key) = std::env::var(INTERNAL_IDENTITY_KEY_ENV) else {
+            return Some(out);
+        };
+        if key.trim().is_empty() {
+            return Some(out);
+        }
+        let path = uri.split('?').next().unwrap_or(uri);
+        let user_id = header_str(&out, USER_ID_HEADER).unwrap_or_default().to_string();
+        let session_id = header_str(&out, SESSION_ID_HEADER).unwrap_or_default().to_string();
+        // 调用方自带的签名只对原来那条路径有效，换路径必然校验失败：一律重签。
+        out.remove(IDENTITY_TIMESTAMP_HEADER);
+        out.remove(IDENTITY_SIGNATURE_HEADER);
+        put_signature_headers(&mut out, &key, method.as_str(), path, &user_id, &session_id);
+        Some(out)
+    }
+
     async fn do_request<D, E>(
         &self,
         method: Method,
@@ -381,6 +417,8 @@ impl FeignApiClient {
         D: Serialize + ?Sized + Debug,
         E: DeserializeOwned + Debug,
     {
+        let signed = Self::sign_outbound(headers, &method, uri);
+        let headers = signed.as_ref();
         match &self.mode {
             FeignMode::Simple {
                 base_url,
@@ -541,21 +579,16 @@ impl FeignApiClient {
         params: Option<&D>,
         headers: Option<&HeaderMap>,
     ) -> Result<Vec<u8>, ApiClientError> {
+        let signed = Self::sign_outbound(headers, &Method::GET, uri);
+        let headers = signed.as_ref();
         match &self.mode {
             FeignMode::Simple {
                 base_url,
                 auth,
                 timeout,
             } => {
-                ApiClientUtils::get_bytes(
-                    base_url,
-                    uri,
-                    params,
-                    headers,
-                    auth.as_ref(),
-                    *timeout,
-                )
-                .await
+                ApiClientUtils::get_bytes(base_url, uri, params, headers, auth.as_ref(), *timeout)
+                    .await
             }
             FeignMode::MicroSvc {
                 service_discovery,
@@ -660,6 +693,8 @@ impl FeignApiClient {
         form: reqwest::multipart::Form,
         headers: Option<&HeaderMap>,
     ) -> Result<Ro<serde_json::Value>, ApiClientError> {
+        let signed = Self::sign_outbound(headers, &Method::POST, uri);
+        let headers = signed.as_ref();
         match &self.mode {
             FeignMode::Simple {
                 base_url,
@@ -807,10 +842,7 @@ mod tests {
         }
         let error =
             FeignApiClient::no_available_instance(&discovery, &instances, &Mutex::new(tracker));
-        assert!(matches!(
-            &error,
-            ApiClientError::NoAvailableInstance(_)
-        ));
+        assert!(matches!(&error, ApiClientError::NoAvailableInstance(_)));
         let msg = error.to_string();
         assert!(msg.contains("adm-svr"), "{msg}");
         assert!(msg.contains("发现 3 个"), "{msg}");
@@ -828,11 +860,45 @@ mod tests {
         assert_eq!(tracker.cooling_count(&instances, Instant::now()), 1);
 
         // 冷却到期后只读判断应为 false，且不会顺手放出 half-open 探针
-        let expired = Instant::now()
-            .checked_sub(Duration::from_secs(2))
-            .unwrap();
+        let expired = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
         tracker.records.get_mut("a").unwrap().cooldown_until = Some(expired);
         assert_eq!(tracker.cooling_count(&instances, Instant::now()), 0);
         assert!(!tracker.records["a"].probe_in_flight);
+    }
+
+    #[test]
+    fn 出站只给声称了身份的请求签名() {
+        use crate::identity::{
+            IDENTITY_SIGNATURE_HEADER, INTERNAL_IDENTITY_KEY_ENV, SESSION_ID_HEADER,
+            SignatureCheck, USER_ID_HEADER, header_str, verify_signature,
+        };
+        // 不设环境变量时原样返回，开发环境不该因为缺密钥就调不通下游
+        unsafe { std::env::remove_var(INTERNAL_IDENTITY_KEY_ENV) };
+        let mut headers = HeaderMap::new();
+        headers.insert(USER_ID_HEADER, "0".parse().unwrap());
+        let signed = FeignApiClient::sign_outbound(Some(&headers), &Method::GET, "/oss/file/preview/1")
+            .expect("headers");
+        assert!(signed.get(IDENTITY_SIGNATURE_HEADER).is_none());
+
+        unsafe { std::env::set_var(INTERNAL_IDENTITY_KEY_ENV, "internal-test-key") };
+        let signed = FeignApiClient::sign_outbound(Some(&headers), &Method::GET, "/oss/file/preview/1")
+            .expect("headers");
+        let keys = vec!["internal-test-key".to_string()];
+        assert_eq!(
+            verify_signature(&keys, &signed, "GET", "/oss/file/preview/1"),
+            SignatureCheck::Verified
+        );
+        // 换路径必须校验失败：签名绑定方法 + 路径
+        assert!(matches!(
+            verify_signature(&keys, &signed, "GET", "/oss/file/download/1"),
+            SignatureCheck::Invalid(_)
+        ));
+
+        // 没声称身份就不加签名
+        let plain = HeaderMap::new();
+        let signed = FeignApiClient::sign_outbound(Some(&plain), &Method::GET, "/x").expect("headers");
+        assert!(signed.get(IDENTITY_SIGNATURE_HEADER).is_none());
+        assert!(header_str(&signed, SESSION_ID_HEADER).is_none());
+        unsafe { std::env::remove_var(INTERNAL_IDENTITY_KEY_ENV) };
     }
 }

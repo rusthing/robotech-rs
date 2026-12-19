@@ -77,6 +77,9 @@ pub mod dao;
 #[cfg(feature = "db")]
 pub mod db;
 pub mod env;
+// 身份签名原语：`http` 只为 web 与 api-client 打开，两个特性都没开时不编译
+#[cfg(any(feature = "web", feature = "api-client"))]
+pub mod identity;
 pub mod log;
 #[cfg(feature = "macros")]
 pub mod macros;
@@ -84,9 +87,9 @@ pub mod micro_svc;
 pub mod mq;
 // 刷新主题类型（`RefreshSubject`）不依赖 NATS，命名常量在 api crate 里也要用，
 // 因此模块常驻；`subscribe` / `publish` 等实现按 `nats` feature 门控。
-pub mod refresh;
 #[cfg(feature = "redis")]
 pub mod redis;
+pub mod refresh;
 #[cfg(feature = "app")]
 pub mod signal;
 #[cfg(feature = "app")]

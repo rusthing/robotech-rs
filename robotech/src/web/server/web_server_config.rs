@@ -212,6 +212,27 @@ keys = ["internal-key"]
     }
 
     #[test]
+    fn keys_env_从环境变量取密钥而不是写进配置() {
+        // 密钥不进 toml：配置里只登记变量名，值来自部署环境
+        unsafe { std::env::set_var("ROBOTECH_TEST_IDENTITY_KEY_ENV", "internal-from-env") };
+        let config = parse(
+            r#"
+[web]
+[web.identity]
+mode = "enforce"
+keys-env = ["ROBOTECH_TEST_IDENTITY_KEY_ENV"]
+"#,
+        );
+        assert!(config
+            .identity
+            .effective_keys()
+            .contains(&"internal-from-env".to_string()));
+        unsafe { std::env::remove_var("ROBOTECH_TEST_IDENTITY_KEY_ENV") };
+        // 变量没了就不该再出现在集合里
+        assert!(config.identity.effective_keys().is_empty());
+    }
+
+    #[test]
     fn 只写模式时密钥为空() {
         let config = parse("[web]\n[web.identity]\nmode = \"audit\"\n");
         assert_eq!(config.identity.mode, IdentityMode::Audit);
