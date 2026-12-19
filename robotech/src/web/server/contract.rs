@@ -101,15 +101,42 @@ pub fn route_shape(template: &str) -> String {
 ///
 /// **可以写进声明文件的只有 [`gateway_route_specs`] 那一条**（见其说明）。
 pub fn framework_route_specs(service: &str) -> Vec<(&'static str, String)> {
-    vec![
+    let mut specs = vec![
         ("GET", CONTRACT_PATH.to_string()),
         ("GET", format!("{CONTRACT_PATH}/{{module}}")),
         ("GET", CONTRACT_HEALTH_PATH.to_string()),
         ("GET", format!("/{service}/{OPENAPI_SUFFIX}")),
+    ];
+    specs.extend(swagger_ui_specs(service));
+    specs
+}
+
+/// # Swagger UI 的两条路由（`authn` 模式下才挂）
+///
+/// `web.openapi-ui = authn` 时，UI 从根路径搬到 `/{service}/swagger-ui`：
+/// 根路径没有服务前缀，网关按前缀路由根本打不进来，人只能在服务器上开回环地址看。
+/// 搬进前缀之后它是**一张要登录的页面**，就与其它路由同规则——`enforce` 下未登记
+/// 一样 403，所以这两条必须被声明、也必须被网关授权索引认识。
+///
+/// 返回里带一条通配（`{*rest}`）：Swagger 的 CSS/JS 都是子路径，静态资源不是接口，
+/// 但鉴权是按 URN 段匹配的，不声明通配就没有一条能过。
+pub fn swagger_ui_specs(service: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("GET", format!("/{service}/swagger-ui")),
+        ("GET", format!("/{service}/swagger-ui/{{*rest}}")),
     ]
 }
 
-/// # 框架路由里唯一可以进 `data/route.jsonl` 的一条
+/// # 是否为 Swagger UI 的路由
+///
+/// 契约文档的 `paths` 只放业务接口：把 UI 的 HTML/静态资源当成"操作"会让接口数、
+/// schema 覆盖率两个数字都失真（它们不是接口，也没有 schema）。UI 由
+/// `x-robotech.frameworkRoutes` 自述，目录据此不把登记表里的行误判成 `stale`。
+pub fn is_swagger_ui_route(template: &str) -> bool {
+    template.split('/').any(|segment| segment == "swagger-ui")
+}
+
+/// # 框架路由里可以进 `data/route.jsonl` 的那几条
 ///
 /// `/_meta/*` 没有服务前缀。13 个服务都声明 `GET:/_meta/health`，网关的授权索引
 /// 是按 URN 建的 `HashMap`（`compile_routes`），13 条会塌成 1 条、另外 12 条只能
@@ -117,8 +144,27 @@ pub fn framework_route_specs(service: &str) -> Vec<(&'static str, String)> {
 ///
 /// `/{service}/openapi.json` 带服务前缀，能按前缀路由到具体服务，所以它既要声明、
 /// 也确实是对外契约出口。
+///
+/// Swagger UI 同理带前缀（`authn` 模式），但它**不在这里**：它只在开启 `authn`
+/// 的服务上存在，而本函数不知道配置。开启的服务自己调 [`declare_swagger_routes`]
+/// 把这两条写进路由事实，声明文件与门禁就自然对齐；没开的服务一条都不该有。
 pub fn gateway_route_specs(service: &str) -> Vec<(&'static str, String)> {
     vec![("GET", format!("/{service}/{OPENAPI_SUFFIX}"))]
+}
+
+/// # 声明 Swagger UI 的路由事实
+///
+/// 由 `setup_web_server` 在 `authn` 模式下调用，门禁测试也调一次——两边必须是同一份
+/// 路由表，否则「测试通过、上线 401」会重演。`local` / `off` 不声明：前者只开回环
+/// 地址、网关卡在入口，后者根本不挂。
+pub fn declare_swagger_routes(service: &str, mode: crate::web::OpenApiUiMode) {
+    use crate::web::OpenApiUiMode;
+    if mode != OpenApiUiMode::Authn {
+        return;
+    }
+    for (method, template) in swagger_ui_specs(service) {
+        super::declare_route(method, &template);
+    }
 }
 
 /// # 路由声明的对账结论
@@ -481,6 +527,10 @@ fn merge_components(dst: &mut Components, src: Components) -> usize {
 /// 归一化路由事实：按模板 + 方法排序并去重
 fn normalized_specs() -> Vec<super::web_server_utils::RouteSpec> {
     let mut specs = collect_route_specs();
+    // Swagger UI 的路由是运行期声明进来的（`authn` 模式），它不是接口：
+    // 放进 `paths` 会让接口数、schema 覆盖率两个数字都失真。它在
+    // `x-robotech.frameworkRoutes` 里自述，目录据此对齐登记表。
+    specs.retain(|spec| !is_swagger_ui_route(spec.template));
     specs.sort_by(|left, right| {
         left.template
             .cmp(right.template)
@@ -805,13 +855,17 @@ pub fn openapi_router() -> Router {
     Router::new().route(&contract_doc().openapi_path(), get(contract_handler))
 }
 
-/// # 本地文档视图（Swagger UI）
+/// # 文档视图（Swagger UI）
 ///
 /// 只挂一份服务级文档，不再暴露按模块切分的 194 个 URL。
 /// 返回的 Router 由调用方决定挂不挂策略（`local` 模式自己包一层仅本地访问）。
-pub fn swagger_router() -> Router {
+///
+/// `path` 由调用方给：`local` 模式挂根路径（只给回环、不进网关路径空间），
+/// `authn` 模式挂 `/{service}/swagger-ui`（进网关、要走身份）。Swagger UI 的
+/// `index.html` 全部用相对路径引资源，所以搬到子路径下 CSS/JS 照样能取到。
+pub fn swagger_router(path: &str) -> Router {
     let config = SwaggerConfig::new([Url::from(contract_doc().openapi_path())]);
-    SwaggerUi::new("/swagger-ui").config(config).into()
+    SwaggerUi::new(path.to_string()).config(config).into()
 }
 
 #[cfg(test)]
@@ -861,13 +915,35 @@ mod tests {
     }
 
     #[test]
+    fn swagger_ui_specs_are_prefixed_and_masked() {
+        // 只有带服务前缀才能被网关按前缀转发；通配段给静态资源用，网关按 URN 段匹配。
+        let specs = swagger_ui_specs("adm");
+        let shapes = specs
+            .iter()
+            .map(|(method, template)| (method.to_string(), route_shape(template)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shapes,
+            vec![
+                ("GET".to_string(), "/adm/swagger-ui".to_string()),
+                ("GET".to_string(), "/adm/swagger-ui/*".to_string()),
+            ]
+        );
+        assert!(is_swagger_ui_route("/adm/swagger-ui"));
+        assert!(is_swagger_ui_route("/adm/swagger-ui/{*rest}"));
+        assert!(!is_swagger_ui_route("/adm/user/{id}"));
+    }
+
+    #[test]
     fn gateway_specs_keep_only_the_prefixed_one() {
         // 只有带服务前缀的那条能按前缀路由到具体服务；`/_meta/*` 13 个服务各声明
         // 一次会在网关按 URN 建的索引里塌成一条。
         let specs = gateway_route_specs("adm");
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].1, "/adm/openapi.json");
-        assert_eq!(framework_route_specs("adm").len(), 4);
+        // 4 条框架端点 + 2 条 Swagger UI（后者只在 `authn` 模式声明，见
+        // `declare_swagger_routes`；这里只测"自述清单"包含它们）
+        assert_eq!(framework_route_specs("adm").len(), 6);
     }
 
     #[test]
@@ -964,11 +1040,11 @@ mod tests {
             "缺 tag 的操作按模块补"
         );
         // 框架自述端点：不进 paths（不污染模块统计），但要能被上层读到，
-        // 否则登记表里的这 4 条会被误判成漂移。
+        // 否则登记表里的这几条会被误判成漂移。
         let framework = value["x-robotech"]["frameworkRoutes"]
             .as_array()
             .expect("应自述框架端点");
-        assert_eq!(framework.len(), 4);
+        assert_eq!(framework.len(), 6);
         let shapes = framework
             .iter()
             .map(|item| item["shape"].as_str().unwrap_or_default())
@@ -977,6 +1053,8 @@ mod tests {
         assert!(shapes.contains(&"/_meta/contract/{}"));
         assert!(shapes.contains(&"/_meta/health"));
         assert!(shapes.contains(&"/demo/openapi.json"));
+        assert!(shapes.contains(&"/demo/swagger-ui"));
+        assert!(shapes.contains(&"/demo/swagger-ui/*"));
         assert!(value["paths"]["/_meta/health"].is_null(), "不进业务 paths");
     }
 

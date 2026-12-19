@@ -5,7 +5,8 @@ use crate::web::middleware::{
 };
 use crate::web::{
     HttpsConfig, OpenApiUiMode, WEB_SERVER_CONFIG_KEY, WebServerConfig, WebServerError, build_cors,
-    build_https, contract_router, init_contract_doc, openapi_router, swagger_router,
+    build_https, contract_router, declare_swagger_routes, init_contract_doc, openapi_router,
+    swagger_router,
 };
 use axum::{Router, debug_handler, middleware, routing::get};
 use config::Value;
@@ -378,6 +379,10 @@ pub async fn setup_web_server(
         for build_router in ROUTER_SLICE.iter() {
             router = router.merge(build_router());
         }
+        // Swagger UI 的路由事实先声明，再建契约视图：`authn` 模式下它是一条要过网关
+        // 鉴权的路由，契约、门禁、权限声明三处必须都看得见它。
+        let service = crate::env::get_app_name().to_string();
+        declare_swagger_routes(&service, openapi_ui);
         // 契约视图先构建一次：覆盖率日志落在启动阶段，而不是第一个请求上。
         init_contract_doc();
         // 契约端点必须在业务中间件**之前**合并，才会落在业务鉴权覆盖范围内：
@@ -389,7 +394,12 @@ pub async fn setup_web_server(
         // 因此在应用中间件之前合并；`local` 模式在中间件之后合并并自包一层仅本地访问。
         let swagger = match openapi_ui {
             OpenApiUiMode::Off => None,
-            OpenApiUiMode::Local | OpenApiUiMode::Authn => Some(swagger_router()),
+            // 根路径：不进网关的路径空间，只给本机/跳板机开。
+            OpenApiUiMode::Local => Some(swagger_router("/swagger-ui")),
+            // 服务前缀下：网关按前缀转得进来，身份层会要求有效令牌。
+            OpenApiUiMode::Authn => {
+                Some(swagger_router(&format!("/{service}/swagger-ui")))
+            }
         };
         if let (OpenApiUiMode::Authn, Some(swagger)) = (openapi_ui, swagger.as_ref()) {
             router = router.merge(swagger.clone());
