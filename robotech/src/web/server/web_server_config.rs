@@ -1,3 +1,4 @@
+use crate::web::middleware::IdentityConfig;
 use crate::web::HealthCheckConfig;
 use crate::web::cors::CorsConfig;
 use crate::web::https::HttpsConfig;
@@ -89,6 +90,10 @@ pub struct WebServerConfig {
     #[serde(default)]
     pub openapi_ui: OpenApiUiMode,
 
+    /// 网关身份头签名校验(默认关闭)
+    #[serde(default)]
+    pub identity: IdentityConfig,
+
     /// 等待新服务器启动就绪的超时时间
     #[serde(with = "duration_serde", default = "start_wait_timeout_default")]
     pub start_wait_timeout: Duration,
@@ -128,6 +133,7 @@ impl Default for WebServerConfig {
             cors: None,
             health_check: HealthCheckConfig::default(),
             openapi_ui: OpenApiUiMode::default(),
+            identity: IdentityConfig::default(),
             start_wait_timeout: start_wait_timeout_default(),
             start_retry_interval: start_retry_interval_default(),
             terminate_old_app_wait_timeout: terminate_old_app_wait_timeout_default(),
@@ -162,4 +168,52 @@ fn terminate_old_app_wait_timeout_default() -> Duration {
 }
 fn terminate_old_app_retry_interval_default() -> Duration {
     Duration::from_millis(500)
+}
+
+#[cfg(test)]
+mod identity_config_tests {
+    use super::*;
+    use crate::web::middleware::IdentityMode;
+    use config::{Config, File, FileFormat};
+
+    fn parse(toml: &str) -> WebServerConfig {
+        Config::builder()
+            .add_source(File::from_str(toml, FileFormat::Toml))
+            .build()
+            .expect("配置解析失败")
+            .get::<WebServerConfig>("web")
+            .expect("web 段反序列化失败")
+    }
+
+    #[test]
+    fn 未配置时身份校验关闭() {
+        let config = parse("[web]\nport = 9007\n");
+        assert_eq!(config.identity.mode, IdentityMode::Off);
+        assert!(config.identity.effective_keys().is_empty());
+    }
+
+    #[test]
+    fn 嵌套表可解析且模式与密钥都生效() {
+        let config = parse(
+            r#"
+[web]
+port = 9007
+
+[web.identity]
+mode = "enforce"
+key = "gw-key"
+keys = ["internal-key"]
+"#,
+        );
+        assert_eq!(config.identity.mode, IdentityMode::Enforce);
+        let keys = config.identity.effective_keys();
+        assert!(keys.contains(&"gw-key".to_string()));
+        assert!(keys.contains(&"internal-key".to_string()));
+    }
+
+    #[test]
+    fn 只写模式时密钥为空() {
+        let config = parse("[web]\n[web.identity]\nmode = \"audit\"\n");
+        assert_eq!(config.identity.mode, IdentityMode::Audit);
+    }
 }

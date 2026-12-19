@@ -1,7 +1,9 @@
 use crate::env::{get_app_name, set_app_instance_id};
 use crate::web::middleware::{
-    ForbiddenUrnsState, IpBanState, LocalOnlyUrnsState, forbidden_urns_middleware,
-    ip_ban_middleware, local_only_middleware, local_only_urns_middleware,
+    ForbiddenUrnsState, IdentityMode, IpBanState, LocalOnlyUrnsState,
+    forbidden_urns_middleware,
+    identity_signature_middleware, init_identity_policy, ip_ban_middleware, local_only_middleware,
+    local_only_urns_middleware,
 };
 use crate::web::{
     HttpsConfig, OpenApiUiMode, WEB_SERVER_CONFIG_KEY, WebServerConfig, WebServerError, build_cors,
@@ -333,6 +335,7 @@ pub async fn setup_web_server(
             cors: cors_config,
             health_check,
             openapi_ui,
+            identity,
             start_wait_timeout,
             start_retry_interval,
             terminate_old_app_wait_timeout,
@@ -412,6 +415,13 @@ pub async fn setup_web_server(
         // 2. 契约端点 / `authn` 模式的 Swagger UI 已经在上面合并，需要被鉴权层包住；
         // 3. 位置在框架全局 layer（CORS / IP 拦截等）之内，预检请求不会走到这里。
         // 未匹配路径的 404 语义由注册项决定：用 route_layer 保持 404，用 layer 则会被一起包住。
+        // 身份头签名校验：必须包在业务中间件**外侧**，要求下游看到的身份已经过证明。
+        // 只包到这里为止的路由（业务 + 契约 + `authn` 模式的 Swagger UI），
+        // 健康检查在其后注册，探针请求不带身份头、也不该被这条规则拦。
+        init_identity_policy(&identity);
+        if identity.mode != IdentityMode::Off {
+            router = router.layer(middleware::from_fn(identity_signature_middleware));
+        }
         router = apply_router_layers(router, ROUTER_LAYER_SLICE.iter().copied());
         // 判断是否暴露健康检查
         if health_check.exposed {
