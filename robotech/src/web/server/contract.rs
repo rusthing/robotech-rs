@@ -308,6 +308,20 @@ fn module_of(template: &str) -> &str {
         .unwrap_or("root")
 }
 
+/// # 本进程的对外服务键（对外路径前缀）
+///
+/// 与 [`ContractDoc::service`] 同源：都取真实路由表里出现次数最多的前缀，
+/// 因此“契约里写的服务键”和“路由挂在哪个前缀下”只有一个来源。
+///
+/// **不要用 `get_app_name()` 顶替**：那是**部署单元名**（`uiam-svr`），比服务键多一段
+/// `-svr`。网关按 `/{svc}-svr/**` 路由并在转发前剥掉这层前缀，进程里再以
+/// `/{app_name}/swagger-ui` 挂 UI，到达时已经被剥成 `/swagger-ui`——图上写着“登录可见”，
+/// 实际谁都打不开（2026-12-21 线上实测 13 个服务全部 404）。
+pub fn contract_service() -> String {
+    let specs = collect_route_specs();
+    dominant_service(specs.iter().map(|spec| spec.template))
+}
+
 /// 取路由表里出现次数最多的服务键，作为本进程的对外前缀
 fn dominant_service(templates: impl Iterator<Item = &'static str>) -> String {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -997,6 +1011,30 @@ mod tests {
     fn dominant_service_is_the_most_frequent_prefix() {
         let templates = ["/adm/user", "/adm/role", "/other/x"].into_iter();
         assert_eq!(dominant_service(templates), "adm");
+    }
+
+    /// Swagger UI 的挂载路径与声明路径必须来自同一个服务键。
+    ///
+    /// 线上教训（2026-12-21）：挂载用过 `get_app_name()`（`uiam-svr`）、声明用的是
+    /// 服务键（`uiam`），网关把 `/{svc}-svr` 前缀剥掉后进程里只剩 `/swagger-ui`，
+    /// 13 个服务的人读 UI 全部 404，而契约自述里却写着“登录可见”。
+    #[test]
+    fn swagger_ui_paths_follow_the_service_key() {
+        let specs = swagger_ui_specs("uiam");
+        assert_eq!(
+            specs,
+            vec![
+                ("GET", "/uiam/swagger-ui".to_string()),
+                ("GET", "/uiam/swagger-ui/{*rest}".to_string()),
+            ]
+        );
+        // 声明进契约 `frameworkRoutes` 的也是同一份路径
+        let declared: Vec<String> = framework_route_specs("uiam")
+            .into_iter()
+            .map(|(_, template)| template)
+            .collect();
+        assert!(declared.contains(&"/uiam/swagger-ui".to_string()));
+        assert!(declared.contains(&"/uiam/openapi.json".to_string()));
     }
 
     #[test]

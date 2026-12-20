@@ -384,7 +384,11 @@ pub async fn setup_web_server(
         }
         // Swagger UI 的路由事实先声明，再建契约视图：`authn` 模式下它是一条要过网关
         // 鉴权的路由，契约、门禁、权限声明三处必须都看得见它。
-        let service = crate::env::get_app_name().to_string();
+        //
+        // 前缀必须取服务键（`uiam`），不能取应用名（`uiam-svr`）：网关按 `/{svc}-svr/**`
+        // 路由并剥前缀，用应用名挂 UI 等于挂在 `/swagger-ui`，网关卡在入口、进程里也
+        // 只剩裸路径，两头都 404。
+        let service = super::contract::contract_service();
         declare_swagger_routes(&service, openapi_ui);
         // 契约视图先构建一次：覆盖率日志落在启动阶段，而不是第一个请求上。
         init_contract_doc();
@@ -403,9 +407,12 @@ pub async fn setup_web_server(
             // 根路径：不进网关的路径空间，只给本机/跳板机开。
             OpenApiUiMode::Local => Some(swagger_router("/swagger-ui")),
             // 服务前缀下：网关按前缀转得进来，身份层会要求有效令牌。
-            OpenApiUiMode::Authn => {
-                Some(swagger_router(&format!("/{service}/swagger-ui")))
-            }
+            // 挂载路径直接取声明用的那一份（`swagger_ui_specs`），
+            // 声明与挂载因此不可能再各写一套而悄悄分叉。
+            OpenApiUiMode::Authn => super::contract::swagger_ui_specs(&service)
+                .into_iter()
+                .next()
+                .map(|(_, path)| swagger_router(&path)),
         };
         if let (OpenApiUiMode::Authn, Some(swagger)) = (openapi_ui, swagger.as_ref()) {
             router = router.merge(swagger.clone());
