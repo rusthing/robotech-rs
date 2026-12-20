@@ -388,11 +388,14 @@ pub async fn setup_web_server(
         declare_swagger_routes(&service, openapi_ui);
         // 契约视图先构建一次：覆盖率日志落在启动阶段，而不是第一个请求上。
         init_contract_doc();
-        // 契约端点必须在业务中间件**之前**合并，才会落在业务鉴权覆盖范围内：
-        // * `/_meta/contract`、`/_meta/health`：目录读模型与健康摘要；
-        // * `/{service}/openapi.json`：机器读取的标准出口。
-        // 健康检查**不能**放在这里，它是启动自检与探针入口，请求不带业务头。
-        router = router.merge(contract_router()).merge(openapi_router());
+        // 两条出口的边界必须分开：
+        // * `/{service}/openapi.json`：外部工具的标准出口，走网关进来，落在业务中间件
+        //   覆盖范围内（声明 `authn`，由网关判权）——所以在这里合并；
+        // * `/_meta/contract`、`/_meta/health`：**服务间机器读取**入口，只在 overlay 内网、
+        //   没有外部入站端口，调用方（如 uiam 的目录聚合）不带任何身份头——所以放到
+        //   `apply_router_layers` 之后合并，与健康检查同档，业务中间件不包它。
+        //   服务侧只读端口、不判身份，信任边界在网络层，不在进程里。
+        router = router.merge(openapi_router());
         // 人读的 Swagger UI：`authn` 模式下同样要落在业务中间件覆盖范围内，
         // 因此在应用中间件之前合并；`local` 模式在中间件之后合并并自包一层仅本地访问。
         let swagger = match openapi_ui {
@@ -423,6 +426,10 @@ pub async fn setup_web_server(
             router = router.layer(middleware::from_fn(identity_signature_middleware));
         }
         router = apply_router_layers(router, ROUTER_LAYER_SLICE.iter().copied());
+        // 服务间机器读取入口：`/_meta/contract`、`/_meta/health`。
+        // 放在业务中间件之后合并，因此不带身份头的内网调用（目录聚合、探活）也能读到；
+        // 与下面的 `health_check_uri` 同档。它们不在网关路由空间里，外部进不来。
+        router = router.merge(contract_router());
         // 判断是否暴露健康检查
         if health_check.exposed {
             router = router.route(health_check_uri, get(health));

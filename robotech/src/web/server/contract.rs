@@ -26,9 +26,14 @@
 //!
 //! ## 路径与 landed 位置
 //!
-//! `/_meta/*` 由 [`setup_web_server`](super::setup_web_server) 在业务中间件（`ROUTER_LAYER_SLICE`）
-//! **之前**合并，因此天然落在业务鉴权覆盖范围内（声明为 `authn`：登录可见）。
-//! Swagger UI 仍在业务中间件之后合并，是否可达由 [`OpenApiUiMode`](super::OpenApiUiMode) 决定。
+//! 两条出口的边界不同：
+//!
+//! * `/{service}/openapi.json` 与 `authn` 模式的 Swagger UI：**外部工具**从网关进来，
+//!   在业务中间件（`ROUTER_LAYER_SLICE`）之前合并，落在业务鉴权覆盖范围内（声明 `authn`，
+//!   由网关判权）；
+//! * `/_meta/contract`、`/_meta/health`：**服务间机器读取**入口，只在 overlay 内网、
+//!   不占外部入站端口，调用方（目录聚合、探活）不带身份头，因此在业务中间件之后合并，
+//!   与健康检查同档。服务侧只读端口、不判身份——信任边界在网络层。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
