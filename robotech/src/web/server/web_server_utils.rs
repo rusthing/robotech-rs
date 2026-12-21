@@ -1,4 +1,5 @@
 use crate::env::{get_app_name, set_app_instance_id};
+use crate::log::redact_debug;
 use crate::web::middleware::{
     ForbiddenUrnsState, IdentityMode, IpBanState, LocalOnlyUrnsState,
     forbidden_urns_middleware,
@@ -315,7 +316,8 @@ pub async fn setup_web_server(
     old_pid: Option<u32>,
     changed: &Option<HashMap<String, Value>>,
 ) -> Result<(), WebServerError> {
-    info!("setup web server...: {web_server_config:?}");
+    // 配置里带 identity 密钥，打日志前先脱敏
+    info!("setup web server...: {}", redact_debug(&format!("{web_server_config:?}")));
     if changed
         .as_ref()
         .map(|changed| has_config_changed(WEB_SERVER_CONFIG_KEY, changed))

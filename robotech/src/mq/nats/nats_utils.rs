@@ -1,10 +1,11 @@
 use crate::mq::nats::nats_config::get_nats_client;
 use crate::mq::nats::nats_error::NatsError;
-use crate::mq::nats::{set_nats_client, NatsConfig, NATS_CONFIG_KEY};
-use async_nats::jetstream;
-use async_nats::jetstream::consumer;
-use async_nats::jetstream::AckKind;
+use crate::log::redact_debug;
+use crate::mq::nats::{NATS_CONFIG_KEY, NatsConfig, set_nats_client};
 use async_nats::Event;
+use async_nats::jetstream;
+use async_nats::jetstream::AckKind;
+use async_nats::jetstream::consumer;
 use bytes::Bytes;
 use config::Value;
 use futures::StreamExt as _;
@@ -33,7 +34,8 @@ pub async fn setup_nats_client(
     config: NatsConfig,
     changed: &Option<HashMap<String, Value>>,
 ) -> Result<(), NatsError> {
-    info!("setup nats client...: {config:?}");
+    // 配置里带口令与 token，打日志前先脱敏，避免把密钥落到日志文件
+    info!("setup nats client...: {}", redact_debug(&format!("{config:?}")));
     if changed
         .as_ref()
         .map(|changed| has_config_changed(NATS_CONFIG_KEY, changed))
@@ -388,7 +390,9 @@ where
                                         }
                                     } else {
                                         // NAK 让服务器立即重投，上限由 max_deliver 控制
-                                        error!("处理 JetStream 消息失败，将重投 [{msg_subject}]: {e}");
+                                        error!(
+                                            "处理 JetStream 消息失败，将重投 [{msg_subject}]: {e}"
+                                        );
                                         if let Err(e) = acker.ack_with(AckKind::Nak(None)).await {
                                             error!("JetStream NAK 失败: {e}");
                                         }

@@ -1,6 +1,7 @@
 use wheel_rs::ipnet_utils::get_local_ip;
 
 use crate::cfg::CfgError;
+use crate::log::redact_debug;
 use crate::env::{APP_ENV, AppEnv, EnvError, get_app_instance_id};
 use crate::micro_svc::hub_client_config::HubClientConfig;
 use crate::micro_svc::{ConfigCenterClient, ConfigCenterConfig, ConfigItem, ConfigKey};
@@ -35,7 +36,8 @@ static RETRY_NEW_HUB_CLIENT_JOIN_HANDLE: ArcSwapOption<JoinHandle<()>> =
 /// 先注销旧服务实例，再按配置创建新的 `HubClient`；创建失败或注册中心暂不可用时，
 /// 会在后台每 5 秒重试创建，直到成功。
 pub async fn setup_hub_client(micro_svc_config: MicroSvcConfig) {
-    info!("setup hub client...: {micro_svc_config:?}");
+    // 配置里可能带认证信息，打日志前先脱敏
+    info!("setup hub client...: {}", redact_debug(&format!("{micro_svc_config:?}")));
     // 先注销旧服务
     #[cfg(feature = "registry-center")]
     if let Ok(hub_client) = get_hub_client().as_ref() {

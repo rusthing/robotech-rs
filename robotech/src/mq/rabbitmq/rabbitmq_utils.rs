@@ -1,11 +1,12 @@
 use crate::mq::rabbitmq::rabbitmq_config::get_rabbitmq_connection;
 use crate::mq::rabbitmq::rabbitmq_error::RabbitMqError;
-use crate::mq::rabbitmq::{set_rabbitmq_connection, RabbitMqConfig, RABBITMQ_CONFIG_KEY};
+use crate::log::redact_debug;
+use crate::mq::rabbitmq::{RABBITMQ_CONFIG_KEY, RabbitMqConfig, set_rabbitmq_connection};
 use config::Value;
 use futures::StreamExt as _;
 use lapin::options::{
-    BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions,
-    BasicQosOptions, ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
+    BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions, BasicQosOptions,
+    ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
 };
 use lapin::types::FieldTable;
 use lapin::{BasicProperties, Channel, Connection, ConnectionProperties, ExchangeKind};
@@ -32,7 +33,8 @@ pub async fn setup_rabbitmq_client(
     config: RabbitMqConfig,
     changed: &Option<HashMap<String, Value>>,
 ) -> Result<(), RabbitMqError> {
-    info!("setup RabbitMQ client...: {config:?}");
+    // 配置里带口令，打日志前先脱敏
+    info!("setup RabbitMQ client...: {}", redact_debug(&format!("{config:?}")));
     if changed
         .as_ref()
         .map(|changed| has_config_changed(RABBITMQ_CONFIG_KEY, changed))
@@ -49,8 +51,7 @@ pub async fn setup_rabbitmq_client(
         // set max retry attempts via backoff configuration
         if let Some(max_retries) = config.max_reconnects {
             if max_retries > 0 {
-                props = props
-                    .configure_backoff(|b| b.with_max_times(max_retries));
+                props = props.configure_backoff(|b| b.with_max_times(max_retries));
             }
         }
 
@@ -175,7 +176,11 @@ pub async fn bind_queue(
             FieldTable::default(),
         )
         .await
-        .map_err(|e| RabbitMqError::Channel(format!("绑定 Queue {queue} 到 Exchange {exchange} 失败: {e}")))?;
+        .map_err(|e| {
+            RabbitMqError::Channel(format!(
+                "绑定 Queue {queue} 到 Exchange {exchange} 失败: {e}"
+            ))
+        })?;
     debug!("Queue {queue} 绑定到 Exchange {exchange} (routing_key: {routing_key})");
     Ok(())
 }
@@ -214,13 +219,7 @@ pub async fn publish<T: Serialize + std::fmt::Debug>(
     props = props.with_content_type("application/json".into());
 
     channel
-        .basic_publish(
-            exchange.into(),
-            routing_key.into(),
-            options,
-            &bytes,
-            props,
-        )
+        .basic_publish(exchange.into(), routing_key.into(), options, &bytes, props)
         .await
         .map_err(|e| RabbitMqError::Publish(format!("发布消息到 {exchange} 失败: {e}")))?;
 
@@ -342,7 +341,8 @@ where
                     tokio::spawn(async move {
                         // 许可在 task 结束时才释放，正好覆盖整段处理时间
                         let _permit = permit;
-                        handle_delivery(delivery, &*handler, auto_ack, &failures, &queue_name).await;
+                        handle_delivery(delivery, &*handler, auto_ack, &failures, &queue_name)
+                            .await;
                     });
                 }
                 Err(e) => {
