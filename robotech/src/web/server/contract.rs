@@ -152,18 +152,21 @@ pub fn is_swagger_ui_route(template: &str) -> bool {
 /// `/{service}/openapi.json` 带服务前缀，能按前缀路由到具体服务，所以它既要声明、
 /// 也确实是对外契约出口。
 ///
-/// Swagger UI 同理带前缀（`authn` 模式），但它**不在这里**：它只在开启 `authn`
-/// 的服务上存在，而本函数不知道配置。开启的服务自己调 [`declare_swagger_routes`]
-/// 把这两条写进路由事实，声明文件与门禁就自然对齐；没开的服务一条都不该有。
+/// Swagger UI 的路由事实见 [`swagger_ui_specs`]：它是**平台契约面**的固定两条，
+/// 声明文件一律包含它们，与某个部署开不开 `openapi-ui` 无关（挂不挂是部署选择，
+/// 声明是平台口径）。
 pub fn gateway_route_specs(service: &str) -> Vec<(&'static str, String)> {
     vec![("GET", format!("/{service}/{OPENAPI_SUFFIX}"))]
 }
 
 /// # 声明 Swagger UI 的路由事实
 ///
-/// 由 `setup_web_server` 在 `authn` 模式下调用，门禁测试也调一次——两边必须是同一份
-/// 路由表，否则「测试通过、上线 401」会重演。`local` / `off` 不声明：前者只开回环
-/// 地址、网关卡在入口，后者根本不挂。
+/// 由 `setup_web_server` 在 `authn` 模式下调用：它让 UI 的路由**事实**进到本进程的
+/// 契约视图里（`/openapi.json` 的 paths 与覆盖率能看见它）。`local` / `off` 不声明：
+/// 前者只开回环地址、网关卡在入口，后者根本不挂。
+///
+/// 门禁**不再**依赖它：声明文件里的两条 UI URN 是平台口径（[`swagger_ui_specs`]），
+/// 与部署模式无关，见 [`check_route_declarations`]。
 pub fn declare_swagger_routes(service: &str, mode: crate::web::OpenApiUiMode) {
     use crate::web::OpenApiUiMode;
     if mode != OpenApiUiMode::Authn {
@@ -201,6 +204,11 @@ impl RouteDeclarationReport {
 ///
 /// 不读文件（调用方传文本），解析失败按错误返回而不静默跳过——一行坏 JSON
 /// 会让整份声明少一条，而少的那条正是「上线就 401」的那种。
+///
+/// 「代码侧期望」= 业务路由 ∪ [`gateway_route_specs`] ∪ [`swagger_ui_specs`]。
+/// 契约面两条（`openapi.json`、`swagger-ui`）与部署配置无关地计入期望，因此本函数
+/// **不读任何配置**：配置归 KV，测试读不到 KV，早前按仓里 toml 推断 `openapi-ui`
+/// 的写法在配置迁进 KV 之后就必然误判（读到缺省 `local`，把两条声明判成多出来的）。
 pub fn check_route_declarations(
     service: &str,
     declared_jsonl: &str,
@@ -210,6 +218,9 @@ pub fn check_route_declarations(
         .map(|spec| (spec.method.to_ascii_uppercase(), route_shape(spec.template)))
         .collect::<BTreeSet<_>>();
     for (method, template) in gateway_route_specs(service) {
+        expected.insert((method.to_ascii_uppercase(), route_shape(&template)));
+    }
+    for (method, template) in swagger_ui_specs(service) {
         expected.insert((method.to_ascii_uppercase(), route_shape(&template)));
     }
 
