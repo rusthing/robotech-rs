@@ -16,7 +16,7 @@ pub const WEB_SERVER_CONFIG_KEY: &str = "web";
 /// # OpenAPI 文档视图（Swagger UI）的暴露方式
 ///
 /// 契约文档本身（`/_meta/contract`、`/{service}/openapi.json`）不受这里影响，
-/// 始终随业务中间件暴露；这里只决定人读的 Swagger UI 页面挂不挂、挂在哪个策略下。
+/// 始终暴露且不落在业务中间件里；这里只决定人读的 Swagger UI 页面挂不挂、挂在哪个策略下。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OpenApiUiMode {
@@ -25,7 +25,7 @@ pub enum OpenApiUiMode {
     /// 只允许回环地址访问（默认）：生产网关打不进来，本机/跳板机可用
     #[default]
     Local,
-    /// 与业务路由同策略（落在 `ROUTER_LAYER_SLICE` 覆盖范围内，登录可见）
+    /// 挂在服务前缀下（`/{service}/swagger-ui`），登录要求由网关判，服务侧不拦
     Authn,
 }
 

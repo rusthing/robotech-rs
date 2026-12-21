@@ -394,47 +394,46 @@ pub async fn setup_web_server(
         declare_swagger_routes(&service, openapi_ui);
         // 契约视图先构建一次：覆盖率日志落在启动阶段，而不是第一个请求上。
         init_contract_doc();
-        // 两条出口的边界必须分开：
-        // * `/{service}/openapi.json`：外部工具的标准出口，走网关进来，落在业务中间件
-        //   覆盖范围内（声明 `authn`，由网关判权）——所以在这里合并；
-        // * `/_meta/contract`、`/_meta/health`：**服务间机器读取**入口，只在 overlay 内网、
-        //   没有外部入站端口，调用方（如 uiam 的目录聚合）不带任何身份头——所以放到
-        //   `apply_router_layers` 之后合并，与健康检查同档，业务中间件不包它。
-        //   服务侧只读端口、不判身份，信任边界在网络层，不在进程里。
-        router = router.merge(openapi_router());
-        // 人读的 Swagger UI：`authn` 模式下同样要落在业务中间件覆盖范围内，
-        // 因此在应用中间件之前合并；`local` 模式在中间件之后合并并自包一层仅本地访问。
+        // 人读的 Swagger UI 路由器（是否真的挂上，取决于 `openapi-ui` 模式与合并位置）：
+        // `authn` 模式与契约面同档（见下面 `apply_router_layers` 之后），`local` 模式自己
+        // 包一层仅本地访问。挂载路径直接取声明用的那一份（`swagger_ui_specs`），
+        // 声明与挂载因此不可能再各写一套而悄悄分叉。
         let swagger = match openapi_ui {
             OpenApiUiMode::Off => None,
             // 根路径：不进网关的路径空间，只给本机/跳板机开。
             OpenApiUiMode::Local => Some(swagger_router("/swagger-ui")),
-            // 服务前缀下：网关按前缀转得进来，身份层会要求有效令牌。
-            // 挂载路径直接取声明用的那一份（`swagger_ui_specs`），
-            // 声明与挂载因此不可能再各写一套而悄悄分叉。
+            // 服务前缀下：网关按前缀转得进来，登录要求由网关判。
             OpenApiUiMode::Authn => super::contract::swagger_ui_specs(&service)
                 .into_iter()
                 .next()
                 .map(|(_, path)| swagger_router(&path)),
         };
-        if let (OpenApiUiMode::Authn, Some(swagger)) = (openapi_ui, swagger.as_ref()) {
-            router = router.merge(swagger.clone());
-        }
-        // 业务可注册的全局路由中间件：只包住业务路由。
+        // 业务可注册的全局路由中间件：**只**包住业务路由。
         //
-        // 放在这里的三个原因：
+        // 放在这里的四个原因：
         // 1. 健康检查是启动自检（wait_for_web_server_ready）和探针入口，请求不带业务头，
-        //    被鉴权层包住会导致启动超时；
-        // 2. 契约端点 / `authn` 模式的 Swagger UI 已经在上面合并，需要被鉴权层包住；
-        // 3. 位置在框架全局 layer（CORS / IP 拦截等）之内，预检请求不会走到这里。
+        //    被身份层包住会导致启动超时；
+        // 2. 契约面（`/{service}/openapi.json`、`authn` 模式的 Swagger UI）是**产品面**，
+        //    `authn` 的含义是「网关要求登录」，判权只发生在网关（gatex 按快照里的 URN 策略
+        //    判定）。服务侧再检查一次身份就是第二处判权：有过四家服务各自加了身份中间件，
+        //    结果同样是「登录可见」的契约端点，九家回 200、四家回 401，同一份声明两种行为；
+        // 3. 内网读者（uiam 目录聚合、CI 门禁、接口速查）不带身份头读契约，也不该被拦；
+        // 4. 位置在框架全局 layer（CORS / IP 拦截等）之内，预检请求不会走到这里。
         // 未匹配路径的 404 语义由注册项决定：用 route_layer 保持 404，用 layer 则会被一起包住。
-        // 身份头签名校验：必须包在业务中间件**外侧**，要求下游看到的身份已经过证明。
-        // 只包到这里为止的路由（业务 + 契约 + `authn` 模式的 Swagger UI），
-        // 健康检查在其后注册，探针请求不带身份头、也不该被这条规则拦。
+        // 身份头签名校验：包在业务中间件**外侧**，要求下游看到的身份已经过证明。
+        // 只包到这里为止的路由（仅业务路由），契约面与健康检查都在其后注册。
         init_identity_policy(&identity);
         if identity.mode != IdentityMode::Off {
             router = router.layer(middleware::from_fn(identity_signature_middleware));
         }
         router = apply_router_layers(router, ROUTER_LAYER_SLICE.iter().copied());
+        // 契约面：外部工具的标准出口 `/{service}/openapi.json` + 人读的 Swagger UI。
+        // 放在业务中间件之后合并，与 `/_meta/*`、健康检查同档：服务侧不判身份、不拦，
+        // 信任边界在网络层（只有网关有外部入站端口），判权在网关。
+        router = router.merge(openapi_router());
+        if let (OpenApiUiMode::Authn, Some(swagger)) = (openapi_ui, swagger.as_ref()) {
+            router = router.merge(swagger.clone());
+        }
         // 服务间机器读取入口：`/_meta/contract`、`/_meta/health`。
         // 放在业务中间件之后合并，因此不带身份头的内网调用（目录聚合、探活）也能读到；
         // 与下面的 `health_check_uri` 同档。它们不在网关路由空间里，外部进不来。
