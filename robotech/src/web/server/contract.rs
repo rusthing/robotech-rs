@@ -103,10 +103,12 @@ pub fn route_shape(template: &str) -> String {
 /// 因此 `collect_route_specs()` 看不到它们。契约文档在 `x-robotech.frameworkRoutes`
 /// 里自述它们，上层目录据此不把它们误判成漂移。
 ///
-/// 返回 `(方法, 路径模板)`；`swagger-ui` 不在其中——它由 `web.openapi-ui`
-/// 决定是否挂载，不是一个稳定的对外接口。
+/// 返回 `(方法, 路径模板)`；`swagger-ui` 的两条也在其中——它们是**平台契约面**的固定
+/// 事实（[`swagger_ui_specs`]），与某个部署开不开 UI 无关：`authn` 模式下拍它、目录里
+/// 也要认得它，才不至于把「登录可见的文档页」当成幽灵路由。是否真的挂上，看
+/// `web.openapi-ui`，那是部署选择。
 ///
-/// **可以写进声明文件的只有 [`gateway_route_specs`] 那一条**（见其说明）。
+/// **可以写进声明文件的只有 [`gateway_route_specs`] 与 [`swagger_ui_specs`]**（见其说明）。
 pub fn framework_route_specs(service: &str) -> Vec<(&'static str, String)> {
     let mut specs = vec![
         ("GET", CONTRACT_PATH.to_string()),
