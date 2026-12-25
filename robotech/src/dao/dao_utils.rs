@@ -1,7 +1,8 @@
 use crate::dao::{init_foreign_keys, init_unique_keys, DaoError};
 use crate::db::get_db_conn;
+use crate::keyword::{like_patterns, LIKE_ESCAPE_CHAR};
 use anyhow::anyhow;
-use sea_orm::sea_query::{Expr, Func};
+use sea_orm::sea_query::{Expr, Func, LikeExpr};
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbConn,
     ExprTrait, QueryOrder, TransactionTrait,
@@ -78,23 +79,54 @@ pub async fn commit_transaction(db: DatabaseTransaction) -> Result<(), DaoError>
     Ok(())
 }
 
-/// # 关键字多字段 OR 模糊查询
+/// # 关键字多字段模糊查询（多关键字 AND + 单关键字跨列 OR）
 ///
-/// 在指定的多个字段上构造以 OR 连接的不区分大小写模糊匹配条件，
-/// 用于实现一个关键字对多个列的联合模糊搜索。
+/// 关键字串按 [`crate::keyword::parse_keywords`] 的口径拆分（空白分隔、引号短语、
+/// 大小写不敏感、`%`/`_`/`!` 按字面量转义）：
+///
+/// - 单个关键字在 `cols` 之间取 **OR**：任一列包含该关键字即命中；
+/// - 多个关键字之间取 **AND**：每个关键字都命中才算命中。
+///
+/// 空串 / 纯空白不产生任何过滤条件（返回 `Condition::all()`，不拼 `%%` 全表 LIKE）。
+/// 所有 LIKE 显式带 `ESCAPE '!'`，通配符按字面量匹配。
 ///
 /// ## 参数
-/// * `keyword` - 查询关键字，将统一转为小写并包裹在 `%` 通配符中参与 LIKE 匹配
+/// * `keyword` - 用户输入的原始关键字串（可含多个空格分隔的关键字）
 /// * `cols` - 参与模糊匹配的字段集合
 ///
 /// ## 返回值
-/// 返回由各字段 LIKE 条件以 OR 连接组成的 `Condition`
+/// 返回多关键字 AND 的条件；无关键字时返回空 `Condition::all()`
 pub fn build_like_condition<T>(keyword: &str, cols: &[T]) -> Condition
 where
     T: ColumnTrait,
 {
+    let patterns = like_patterns(keyword);
+    patterns.iter().fold(Condition::all(), |condition, pattern| {
+        condition.add(build_like_condition_any(pattern, cols))
+    })
+}
+
+/// # 单个 LIKE 模式的跨列 OR 查询
+///
+/// 用 [`crate::keyword::like_pattern`] / [`crate::keyword::like_patterns`] 已生成好的
+/// 模式（小写、已转义、`%...%`）在多个字段上构造 OR 条件；供带额外子查询分支的
+/// 自定义关键字条件（如权限的 URN EXISTS）拼装多关键字 AND 时复用。
+///
+/// ## 参数
+/// * `pattern` - 单个关键字对应的 LIKE 模式（必须由统一口径生成并配合 `ESCAPE '!'`）
+/// * `cols` - 参与模糊匹配的字段集合
+///
+/// ## 返回值
+/// 返回各字段 `lower(col) LIKE pattern ESCAPE '!'` 以 OR 连接的条件
+pub fn build_like_condition_any<T>(pattern: &str, cols: &[T]) -> Condition
+where
+    T: ColumnTrait,
+{
     cols.iter().fold(Condition::any(), |condition, col| {
-        condition.add(Func::lower(Expr::col(*col)).like(format!("%{}%", keyword.to_lowercase())))
+        condition.add(
+            Func::lower(Expr::col(*col))
+                .like(LikeExpr::new(pattern.to_owned()).escape(LIKE_ESCAPE_CHAR)),
+        )
     })
 }
 

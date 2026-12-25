@@ -13,6 +13,7 @@
 //! - `dao`：数据访问对象（完整能力需启用 feature `db`；仅启用 `api-client` 时只暴露检索参数类型）
 //! - `db`：数据库连接管理（需启用 feature `db`）
 //! - `env`：环境信息
+//! - `keyword`：关键字查询统一口径（多关键字拆分、LIKE 转义、内存匹配）
 //! - `log`：日志初始化与热更新
 //! - `macros`：过程宏导出（需启用 feature `macros`）
 //! - `micro_svc`：微服务能力（注册中心、配置中心、Feign 客户端等；服务治理客户端的
@@ -77,6 +78,8 @@ pub mod dao;
 #[cfg(feature = "db")]
 pub mod db;
 pub mod env;
+/// 关键字查询统一口径（多关键字拆分 / 转义 / 匹配），全站共用，不依赖数据库特性。
+pub mod keyword;
 // 身份签名原语：`http` 只为 web 与 api-client 打开，两个特性都没开时不编译
 #[cfg(any(feature = "web", feature = "api-client"))]
 pub mod identity;

@@ -37,6 +37,8 @@ mod tree_code_utils;
 mod unique_keys_utils;
 
 pub use bean_searcher_utils::*;
+// 关键字查询口径（解析 / 转义 / 匹配）在无数据库特性时也可用，这里一并转出方便 `robotech::dao::*` 引用
+pub use crate::keyword::*;
 #[cfg(feature = "db")]
 pub use belongs_to_utils::*;
 #[cfg(feature = "db")]

@@ -34,7 +34,7 @@
 //! | `_page` | 页码（从 1 开始） | 1 |
 //! | `_size` | 页大小 | 10 |
 //! | `_orderBy` | 排序表达式，如 `age:desc,name` | 无 |
-//! | `_keyword` | 关键字，对 `like_columns` 做多列 OR 模糊匹配 | 无 |
+//! | `_keyword` | 关键字串：按空白拆成多个关键字（引号短语不拆），**多关键字 AND**、单关键字对 `like_columns` 多列 OR 模糊匹配；`%`/`_` 按字面量（口径见 [`crate::keyword`]） | 无 |
 //!
 //! 其余以 `_` 开头的参数（如 `_current_user_id`）一律视为保留参数，不参与条件构建。
 //!
@@ -596,7 +596,8 @@ fn parse_order_by_expr(expr: &str) -> Vec<(String, bool)> {
 
 /// # 构建检索条件
 ///
-/// 把检索参数中的字段条件与关键字（多列 OR 模糊匹配）合并为一个 `Condition`。
+/// 把检索参数中的字段条件与关键字合并为一个 `Condition`。
+/// 关键字的多关键字 AND / 单关键字跨列 OR / 通配符转义口径统一见 [`crate::dao::build_like_condition`]；
 /// DAO 层的 `search_*` 方法统一通过本函数构建条件。
 ///
 /// 本函数依赖 [`crate::dao::build_like_condition`]，仅在启用 `db` feature 时可用；
