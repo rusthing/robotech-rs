@@ -17,7 +17,7 @@
 pub target_id: String,
 ```
 
-- 行首（去掉缩进后）必须是 `@`，紧跟标签名：`@len`、`@range`、`@check`、`@unit`、`@secret`。
+- 行首（去掉缩进后）必须是 `@`，紧跟标签名：`@len`、`@range`、`@check`、`@unit`、`@secret`、`@values`。
 - 标签名后面跟一个区间（或函数名），是**第一个空白分隔的词**；之后可以继续写说明，
   宏不解析说明文字。`@unit`、`@secret` 是纯标记，后面不跟值。
 - 区间写法（Rust 语法，和 `..=` 一致）：
@@ -34,7 +34,7 @@ pub target_id: String,
 - `@len` 的下限写 `0` 就是「允许空串」的机器写法：不再生成 `min`，只留上限。
 - 标签名拼错、区间写法不对、标签和字段类型不匹配 → **编译报错**，不会静默忽略。
 
-## 二、五个标签（DTO 侧）
+## 二、六个标签（DTO 侧）
 
 | 标签 | 适用字段 | 校验 |
 | --- | --- | --- |
@@ -43,6 +43,7 @@ pub target_id: String,
 | `@check` | `String`、`Option<String>` | 语义校验，生成 `custom(function = "robotech::api::validators::xxx")` |
 | `@unit` | 任意 | **不生成校验**，只标明物理单位（目前只有 `@unit ms`） |
 | `@secret` | 任意 | **不生成校验**，只改 `@check` 的提示语：密钥/令牌/盐不回显原值 |
+| `@values` | 任意业务字段（不能是 `id` / `#[req_only]`，也不能与 `@secret` 同标） | **不生成校验**，把字段放进 `QueryDto::VALUE_FILTER_FIELDS` 白名单，允许 `GET {prefix}/search/values` 取该列的去重值（列筛选「数据库值筛选」） |
 
 第六个标签 `@enum` 只出现在模型里（第十节），DTO 侧不写。
 

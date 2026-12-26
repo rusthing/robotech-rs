@@ -1098,6 +1098,49 @@ pub(super) fn dao_macro(args: DaoArgs, input: ItemStruct) -> TokenStream {
         });
     }
 
+    // 生成 search_values 方法（列筛选「数据库值筛选」取数）
+    if !skip.contains("search_values") {
+        generated_members.push(quote! {
+            /// # 按检索参数查询指定列的去重值
+            ///
+            /// 列筛选的「数据库值筛选」取数：条件与 `search_page` 同源并叠加数据范围；
+            /// 字段白名单由 svc 层按 `QueryDto::VALUE_FILTER_FIELDS` 校验后传入。
+            ///
+            /// ## 参数
+            /// * `params` - 检索参数（沿用列表筛选参数以叠加页面固定范围）
+            /// * `field` - 要取值的字段名
+            /// * `value_keyword` - 可选的按值搜索关键字
+            /// * `limit` - 返回条数上限
+            /// * `with_count` - 是否返回每个值的命中行数
+            /// * `db` - 数据库连接 trait 对象
+            ///
+            /// ## 返回值
+            /// 返回去重值列表、是否存在空值与是否被截断
+            pub async fn search_values<C>(
+                params: &SearchParams,
+                field: &str,
+                value_keyword: Option<&str>,
+                limit: u32,
+                with_count: bool,
+                db: &C,
+            ) -> Result<robotech::dao::ColumnValues, DaoError>
+            where
+                C: ConnectionTrait,
+            {
+                let condition = build_search_condition(params, Self::LIKE_COLUMNS);
+                robotech::dao::query_column_values::<C, Entity>(
+                    db,
+                    Self::__data_scope_condition(condition),
+                    field,
+                    value_keyword,
+                    limit,
+                    with_count,
+                )
+                .await
+            }
+        });
+    }
+
     // 生成search_ex_by_id方法
     if !skip.contains("search_ex_by_id") {
         generated_members.push(quote! {

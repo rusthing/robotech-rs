@@ -69,10 +69,38 @@ pub fn crud_dto_macro(args: CrudDtoArgs, input: ItemStruct) -> TokenStream {
     let fields = &input.fields;
 
     // 注释里的校验标签先统一体检：写错了直接编译报错，不要静默忽略
+    let mut value_filter_fields: Vec<String> = Vec::new();
     if let Fields::Named(named_fields) = fields {
         for field in &named_fields.named {
             if let Err(error) = check_field_tags(field) {
                 return error.to_compile_error().into();
+            }
+            let check = match parse_check_tags(field) {
+                Ok(check) => check,
+                Err(error) => return error.to_compile_error().into(),
+            };
+            if check.values {
+                let field_name = field.ident.as_ref().unwrap().to_string();
+                if field_name == "id" || has_attr(&field.attrs, "req_only") {
+                    return syn::Error::new_spanned(
+                        field,
+                        "`@values` 只能标在进入 QueryDto 的业务字段上（id 与 #[req_only] 字段不支持）",
+                    )
+                    .to_compile_error()
+                    .into();
+                }
+                if check.secret {
+                    return syn::Error::new_spanned(
+                        field,
+                        format!(
+                            "字段 {field_name} 的 `@values` 与 `@secret` 不能同时标记：\
+                             数据库值筛选会直接暴露该列的全部取值"
+                        ),
+                    )
+                    .to_compile_error()
+                    .into();
+                }
+                value_filter_fields.push(field_name);
             }
         }
     }
@@ -331,6 +359,11 @@ pub fn crud_dto_macro(args: CrudDtoArgs, input: ItemStruct) -> TokenStream {
 
         #[cfg(feature = "server")]
         impl #query_dto_name {
+            /// 允许用于「数据库值筛选」（`GET {prefix}/search/values` 的 `_field`）的字段白名单。
+            ///
+            /// 只收 DTO 字段注释里标了 `@values` 的字段，默认空 = 全部禁止。
+            pub const VALUE_FILTER_FIELDS: &'static [&'static str] = &[#(#value_filter_fields),*];
+
             pub fn to_condition(&self) -> Condition {
                 let mut condition = Condition::all();
 
@@ -648,6 +681,12 @@ struct FieldCheck {
     /// 回给调用方，也会原样进日志）。判定放在注释里而不是校验函数里，是因为同一个
     /// 规则（比如 `is_code`）既可能校验公开编码，也可能校验令牌。
     secret: bool,
+    /// 是否开放「数据库值筛选」，来自 `@values`
+    ///
+    /// 纯标记，生成 `QueryDto::VALUE_FILTER_FIELDS` 白名单：`GET {prefix}/search/values`
+    /// 的 `_field` 只能取标了这个标签的字段。默认全关，避免把任意实体列（密码哈希、
+    /// 身份证号等）的去重值直接暴露出去；不生成任何表单/校验约束。
+    values: bool,
 }
 
 /// 一个区间声明：`a..=b`、`a..`、`..=b`；空的一侧表示不限
@@ -840,12 +879,16 @@ fn parse_check_tags(field: &Field) -> syn::Result<FieldCheck> {
                 // 只影响 `@check` 的提示语：把 `custom` 指向 `validators::hidden`
                 check.secret = true;
             }
+            "values" => {
+                // 只做标记：生成 QueryDto::VALUE_FILTER_FIELDS 白名单，不生成校验
+                check.values = true;
+            }
             other => {
                 return Err(syn::Error::new_spanned(
                     attr,
                     format!(
                         "字段 {field_name} 用了未知的校验标签 `@{other}`，\
-                         只支持 `@len`、`@range`、`@check`、`@unit`、`@secret`"
+                         只支持 `@len`、`@range`、`@check`、`@unit`、`@secret`、`@values`"
                     ),
                 ));
             }

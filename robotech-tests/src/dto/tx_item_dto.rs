@@ -7,5 +7,6 @@ pub struct TxItemDto {
     pub code: String,
     /// 名称
     /// @len 0..=50
+    /// @values
     pub name: Option<String>,
 }

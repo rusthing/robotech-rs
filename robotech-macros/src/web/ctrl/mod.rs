@@ -109,6 +109,7 @@ pub(crate) fn ctrl_macro(args: CtrlArgs, input: ItemStruct) -> TokenStream {
     let search_by_condition_path = search_root_path.clone();
     let search_list_path = format!("{search_root_path}/list");
     let search_page_path = format!("{search_root_path}/page");
+    let search_values_path = format!("{search_root_path}/values");
     let search_ex_by_id_path = format!("{search_root_path}/ex/{{id}}");
     let search_ex_by_condition_path = format!("{search_root_path}/ex");
     let search_list_ex_path = format!("{search_root_path}/list-ex");
@@ -824,6 +825,65 @@ pub(crate) fn ctrl_macro(args: CtrlArgs, input: ItemStruct) -> TokenStream {
         ) -> Result<Json<Ro<PageRx<#list_vo_name>>>, CtrlError> {
             let params = SearchParams::from_query(&query);
             let ro = #svc_name::search_page::<DatabaseConnection>(params, None).await?;
+            Ok(Json(ro))
+        }
+    });
+    }
+
+    // 生成 search_values 方法（列筛选「数据库值筛选」取数）
+    if !skip.contains("search_values") {
+        generated_methods.push(quote! {
+        /// # 按检索参数查询指定列的去重值（列筛选的「数据库值筛选」）
+        ///
+        /// 条件与 `search/page` 同源并自动叠加数据范围；只允许 DTO 标注 `@values`
+        /// 的字段，其余字段返回参数校验错误。前端拿到值列表后勾选多值，仍按
+        /// `字段=值` / `字段-op=il&字段-0…N` 下发回 `search/page`。
+        ///
+        /// ## 查询参数
+        /// * `_field` - 必填，要取值的字段（须在 `QueryDto::VALUE_FILTER_FIELDS` 白名单内）
+        /// * `_value` - 可选，按值关键字包含搜索（忽略大小写）
+        /// * `_limit` - 可选，返回条数上限，默认 50，最大 200
+        /// * `_withCount` - 可选，`1` / `true` 时返回每个值的命中行数
+        /// * 其余参数与 `search/page` 同口径，用于叠加页面固定范围；`_` 前缀参数不参与条件构建
+        ///
+        /// ## 返回值
+        /// * 成功时 `extra` 为 `{ field, values: [{value, count?}], hasEmpty, truncated }`
+        /// * 字段未开放数据库值筛选时返回参数校验错误（HTTP 400）
+        #[utoipa::path(
+            get,
+            path = #search_values_path,
+            params(
+                ("_field" = String, Query, description = "要取值的字段，须为 DTO 标注 @values 的字段"),
+                ("_value" = Option<String>, Query, description = "按值关键字搜索（包含匹配，忽略大小写）"),
+                ("_limit" = Option<u32>, Query, description = "返回条数上限，默认 50，最大 200"),
+                ("_withCount" = Option<String>, Query, description = "是否返回每个值的命中行数：1 / true 开启"),
+            ),
+            responses((status = OK, body = Ro<robotech::dao::ColumnValues>))
+        )]
+        #[debug_handler]
+        #[log_call]
+        pub async fn search_values(
+            Query(query): Query<HashMap<String, String>>,
+        ) -> Result<Json<Ro<robotech::dao::ColumnValues>>, CtrlError> {
+            let params = SearchParams::from_query(&query);
+            let field = query.get("_field").map(|value| value.trim()).unwrap_or_default();
+            let value_keyword = query.get("_value").map(|value| value.trim()).filter(|value| !value.is_empty());
+            let limit = query
+                .get("_limit")
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                .unwrap_or(robotech::dao::COLUMN_VALUES_DEFAULT_LIMIT);
+            let with_count = query.get("_withCount").is_some_and(|value| {
+                matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true")
+            });
+            let ro = #svc_name::search_values::<DatabaseConnection>(
+                params,
+                field,
+                value_keyword,
+                limit,
+                with_count,
+                None,
+            )
+            .await?;
             Ok(Json(ro))
         }
     });

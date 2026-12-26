@@ -1242,6 +1242,51 @@ pub(crate) fn svc_macro(args: SvcArgs, input: ItemStruct) -> TokenStream {
         });
     }
 
+    // 生成 search_values 方法（列筛选「数据库值筛选」）
+    if !skip.contains("search_values") {
+        generated_methods.push(quote! {
+        /// # 按检索参数查询指定列的去重值
+        ///
+        /// 列筛选「数据库值筛选」的取数接口：只允许 DTO 里用 `@values` 标记的字段，
+        /// 其余字段返回参数校验错误；筛选条件与 `search_page` 同源并自动叠加数据范围。
+        ///
+        /// ## 参数
+        /// * `params` - 检索参数（沿用列表筛选参数以叠加页面固定范围，`_` 前缀参数不参与条件构建）
+        /// * `field` - 要取值的字段名（须在 `QueryDto::VALUE_FILTER_FIELDS` 白名单内）
+        /// * `value_keyword` - 可选的按值搜索关键字
+        /// * `limit` - 返回条数上限（默认 50，最大 200）
+        /// * `with_count` - 是否返回每个值的命中行数
+        /// * `db` - 数据库连接，如果未提供则使用全局数据库连接
+        ///
+        /// ## 返回值
+        /// * `Ok(Ro<ColumnValues>)` - 查询成功，`extra` 为去重值结果
+        /// * `Err(SvcError)` - 字段不允许或查询失败
+        #[db_unwrap]
+        #[log_call]
+        pub async fn search_values<C>(
+            params: SearchParams,
+            field: &str,
+            value_keyword: Option<&str>,
+            limit: u32,
+            with_count: bool,
+            #[skip_log]
+            db: Option<&C>,
+        ) -> Result<Ro<robotech::dao::ColumnValues>, SvcError>
+        where
+            C: ConnectionTrait,
+        {
+            if !#query_dto_name::VALUE_FILTER_FIELDS.contains(&field) {
+                return Err(SvcError::Validation(
+                    validator::ValidationError::new("values_field_not_allowed")
+                        .with_message(format!("字段 {field} 不允许数据库值筛选").into()),
+                ));
+            }
+            let values = #dao_name::search_values(&params, field, value_keyword, limit, with_count, db).await?;
+            Ok(Ro::success("查询成功".to_string()).extra(Some(values)))
+        }
+        });
+    }
+
     // 生成search_ex_by_id方法
     if !skip.contains("search_ex_by_id") {
         let before_call = resolve_hook("search_ex_by_id", false, &args.before, &args.before_write, Some(quote! { params }), None, true);

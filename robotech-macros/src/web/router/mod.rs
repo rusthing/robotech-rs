@@ -184,6 +184,7 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
     let search_by_condition_path = search_root_path.clone();
     let search_list_path = format!("{search_root_path}/list");
     let search_page_path = format!("{search_root_path}/page");
+    let search_values_path = format!("{search_root_path}/values");
     let search_ex_by_id_path = format!("{search_root_path}/ex/{{id}}");
     let search_ex_by_condition_path = format!("{search_root_path}/ex");
     let search_list_ex_path = format!("{search_root_path}/list-ex");
@@ -278,6 +279,7 @@ pub(crate) fn router_macro(args: RouterArgs, input: ItemStruct) -> TokenStream {
         crud_route("get", &search_list_ex_path, format_ident!("search_list_ex"));
         crud_route("get", &search_page_path, format_ident!("search_page"));
         crud_route("get", &search_page_ex_path, format_ident!("search_page_ex"));
+        crud_route("get", &search_values_path, format_ident!("search_values"));
         crud_route("get", &search_by_id_path, format_ident!("search_by_id"));
     }
 

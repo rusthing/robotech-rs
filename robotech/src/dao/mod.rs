@@ -20,6 +20,8 @@ mod bean_searcher_utils;
 #[cfg(feature = "db")]
 mod belongs_to_utils;
 #[cfg(feature = "db")]
+mod column_values;
+#[cfg(feature = "db")]
 mod dao_error;
 #[cfg(feature = "db")]
 mod dao_utils;
@@ -41,6 +43,8 @@ pub use bean_searcher_utils::*;
 pub use crate::keyword::*;
 #[cfg(feature = "db")]
 pub use belongs_to_utils::*;
+#[cfg(feature = "db")]
+pub use column_values::*;
 #[cfg(feature = "db")]
 pub use dao_error::*;
 #[cfg(feature = "db")]
