@@ -80,7 +80,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-robotech-macros = "1.5.0"
+robotech-macros = "1.19.0"
 ```
 
 ## License
