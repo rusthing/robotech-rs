@@ -21,6 +21,8 @@ src/
 │   └── ...            # 事务、检索参数、树编码、关联转换
 ├── db/                # 连接池（setup_db_conn / get_db_conn）与迁移（feature: db）
 ├── env/               # 环境信息（APP_DIR、可执行文件名、profile）
+├── identity/          # 身份签名原语（网关 / 入站 / 出站共用，不依赖 web）
+├── keyword/           # 关键字查询统一口径（拆分、LIKE 转义、内存匹配）
 ├── log/               # 日志（LogWatcher、本地滚动文件、静音过滤）
 ├── macros/            # 过程宏导出（feature: macros）
 ├── micro_svc/         # 服务治理：配置中心 / 注册中心 / Feign
@@ -123,21 +125,21 @@ src/
 **仅 API 服务**（最小组合）：
 ```toml
 [dependencies.robotech]
-version = "1.18.0"
+version = "1.19.0"
 features = ["app"]
 ```
 
 **完整 Web 服务 + 数据库**：
 ```toml
 [dependencies.robotech]
-version = "1.18.0"
+version = "1.19.0"
 features = ["web", "db", "macros"]
 ```
 
 **微服务场景（含客户端）**：
 ```toml
 [dependencies.robotech]
-version = "1.18.0"
+version = "1.19.0"
 features = ["web", "db", "macros", "api-client"]
 ```
 
@@ -145,7 +147,7 @@ features = ["web", "db", "macros", "api-client"]
 
 ### 核心模块
 
-- **`ro`**: API响应对象（Response Object），提供统一格式的响应结构
+- **`api::ro`**: API响应对象（Response Object），提供统一格式的响应结构
   - `RO<T>`：泛型响应包装
   - `Result`：结果类型别名
   - `rx`：响应扩展方法
@@ -505,7 +507,7 @@ cd my-service
 ```toml
 # Cargo.toml
 [dependencies]
-robotech = { version = "1.18.0", features = ["app", "macros", "db", "web"] }
+robotech = { version = "1.19.0", features = ["app", "macros", "db", "web"] }
 # `bootstrap!` 会展开出 `use clap::Parser` 与 `#[tokio::main]`
 clap = { version = "4", features = ["derive"] }
 # `setup` 回调的参数里要用 `HashMap<String, Value>`

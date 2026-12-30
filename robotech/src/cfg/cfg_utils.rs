@@ -9,7 +9,10 @@ use config::{Config, ConfigBuilder};
 use std::collections::HashMap;
 use std::path::Path;
 #[cfg(any(feature = "config-center", feature = "registry-center"))]
-use tracing::{debug, error, warn};
+use tracing::{debug, warn};
+// 只有开了配置中心才走「拉取配置原文」那条分支，`error!` 也只在其中使用
+#[cfg(feature = "config-center")]
+use tracing::error;
 
 /// # 配置模块的 Result 别名
 ///
@@ -87,6 +90,8 @@ pub async fn build_cfg(
     cfg_file_path: Option<String>,
 ) -> Result<BuiltCfg> {
     // 本次从配置中心读到的原文。整函数内只增不改，最后随结果一起交出去。
+    // 不开配置中心时这里没有任何写入，`unused_mut` 是 feature 裁剪的正常结果。
+    #[cfg_attr(not(feature = "config-center"), allow(unused_mut))]
     let mut sources = ConfigSources::new();
     // 先加载基础配置文件获取profile，后续根据profile加载对应的配置文件
     let config_builder = Config::builder();

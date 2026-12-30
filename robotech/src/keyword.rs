@@ -46,11 +46,14 @@ pub fn parse_keywords(input: &str) -> Vec<String> {
     let mut current = String::new();
     let mut quote: Option<char> = None;
 
-    let mut flush = |current: &mut String, keywords: &mut Vec<String>| {
+    let flush = |current: &mut String, keywords: &mut Vec<String>| {
         let token = current.trim();
         if !token.is_empty() {
             let key = token.to_lowercase();
-            if !keywords.iter().any(|existing| existing.to_lowercase() == key) {
+            if !keywords
+                .iter()
+                .any(|existing| existing.to_lowercase() == key)
+            {
                 keywords.push(token.to_string());
             }
         }
@@ -184,7 +187,10 @@ mod tests {
 
     #[test]
     fn dedupes_case_insensitively_and_keeps_first_case() {
-        assert_eq!(parse_keywords("Admin admin ADMIN 138"), vec!["Admin", "138"]);
+        assert_eq!(
+            parse_keywords("Admin admin ADMIN 138"),
+            vec!["Admin", "138"]
+        );
     }
 
     #[test]

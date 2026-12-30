@@ -146,11 +146,17 @@ async fn resolve_node(config: &IdWorkerConfig) -> Result<u8, AppError> {
 /// 从本实例的起点开始环形扫描，挑第一个未被占用的编号。
 ///
 /// 0 是合法编号，同样参与分配；`exclude` 用于重新选号时排除当前值。
+///
+/// 只有自动分配（注册中心）路径会用到；不开 `registry-center` 时它是死代码。
+#[cfg(feature = "registry-center")]
 fn pick_node(occupied: &[u8], max: u8, exclude: Option<u8>) -> Option<u8> {
     pick_node_from(occupied, max, exclude, node_start(max))
 }
 
 /// 与 [`pick_node`] 相同，但起点由调用方给出（便于测试不同起点下的回绕行为）。
+///
+/// 单测直接调它（而不是 `pick_node`），因此按「feature 或 test」门控。
+#[cfg(any(feature = "registry-center", test))]
 fn pick_node_from(occupied: &[u8], max: u8, exclude: Option<u8>, start: usize) -> Option<u8> {
     // max = 255 时 span = 256，不能用 u8 承载
     let span = max as usize + 1;
@@ -168,12 +174,14 @@ fn pick_node_from(occupied: &[u8], max: u8, exclude: Option<u8>, start: usize) -
 ///
 /// `instance_id` 在 `setup_id_worker` 阶段是 ULID（Web 服务器尚未启动，还没换成
 /// `{app}-{ip}-{port}`），每次启动都不同，因此起点等价于随机。
+#[cfg(any(feature = "registry-center", test))]
 fn node_start(max: u8) -> usize {
     let instance_id = crate::env::get_app_instance_id();
     (fnv1a_64(instance_id.as_bytes()) % ((max as usize + 1) as u64)) as usize
 }
 
 /// FNV-1a 64 位哈希。只用于把实例 ID 摊到号池上，不做安全用途。
+#[cfg(any(feature = "registry-center", test))]
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {
@@ -251,8 +259,7 @@ pub fn spawn_id_node_conflict_check() {
             let started = tokio::time::Instant::now();
             for (idx, at_ms) in marks.iter().enumerate() {
                 let is_last = idx + 1 == marks.len();
-                tokio::time::sleep_until(started + std::time::Duration::from_millis(*at_ms))
-                    .await;
+                tokio::time::sleep_until(started + std::time::Duration::from_millis(*at_ms)).await;
                 match resolve_conflict().await {
                     // 已经有结论（处理过同号，或显式配置只告警）
                     Ok(true) => return,

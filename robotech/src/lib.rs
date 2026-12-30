@@ -5,6 +5,8 @@
 //!
 //! ## 模块列表
 //!
+//! - `api`：统一响应（`Ro` / `PageRx`）、`U64` / `F64` / `Duration` 等对外包装类型、
+//!   校验与脱敏（响应对象本体在 `api::ro`，分页在 `api::ro::rx`）
 //! - `api_client`：HTTP API 客户端（需启用 feature `api-client`）
 //! - `app`：应用级配置与生命周期管理（需启用 feature `app`）
 //! - `cache`：缓存抽象（`local-cache` 本地缓存，`distributed-cache` 分布式缓存）
@@ -13,14 +15,15 @@
 //! - `dao`：数据访问对象（完整能力需启用 feature `db`；仅启用 `api-client` 时只暴露检索参数类型）
 //! - `db`：数据库连接管理（需启用 feature `db`）
 //! - `env`：环境信息
+//! - `identity`：身份签名原语（网关 / 服务入站 / 服务出站共用，不依赖 web feature）
 //! - `keyword`：关键字查询统一口径（多关键字拆分、LIKE 转义、内存匹配）
 //! - `log`：日志初始化与热更新
 //! - `macros`：过程宏导出（需启用 feature `macros`）
 //! - `micro_svc`：微服务能力（注册中心、配置中心、Feign 客户端等；服务治理客户端的
 //!   门控是 `micro-svc-client`，不依赖 web）
 //! - `mq`：消息队列（MQTT、NATS、RabbitMQ）
+//! - `redis`：Redis 客户端与 Stream 工具（需启用 feature `redis`）
 //! - `refresh`：刷新信号（基于 JetStream 的变更广播 + 订阅自愈，需启用 feature `refresh`）
-//! - `ro`：统一响应对象
 //! - `signal`：进程信号与 PID 文件管理（需启用 feature `app`）
 //! - `svc`：服务层基础设施（需启用 feature `app`）
 //! - `template`：模板渲染（多引擎支持：robotech / minijinja）
@@ -62,7 +65,7 @@
 //!   `*-api` crate（`server` feature）可单独开启 `robotech/orm`。
 //!   `api-client` **不**开启 `orm`，因此 feign 客户端只解析/序列化检索参数，不引入 sea-orm。
 //!
-//! 同时通过 `pub use ro::rx` 重新导出 `rx` 模块（分页响应等）。
+//! `api` 模块本身已重新导出 `api::ro` 与 `api::ro::rx` 的公共项（响应对象与分页）。
 
 pub mod api;
 #[cfg(feature = "api-client")]

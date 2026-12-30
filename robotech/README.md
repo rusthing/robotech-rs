@@ -21,6 +21,8 @@ src/
 │   └── ...            # transactions, search params, tree codes, relation mapping
 ├── db/                # pool (setup_db_conn / get_db_conn) and migration (feature: db)
 ├── env/               # environment info (APP_DIR, binary name, profile)
+├── identity/          # identity signature primitives (gateway / inbound / outbound, no `web` needed)
+├── keyword/           # unified keyword-search semantics (splitting, LIKE escaping, in-memory match)
 ├── log/               # logging (LogWatcher, local rolling files, mute filter)
 ├── macros/            # proc-macro re-exports (feature: macros)
 ├── micro_svc/         # service governance: config center / registry center / Feign
@@ -123,21 +125,21 @@ This project uses feature flags to control dependencies and functional modules f
 **Minimal API Service (smallest combination)**:
 ```toml
 [dependencies.robotech]
-version = "1.18.0"
+version = "1.19.0"
 features = ["app"]
 ```
 
 **Full Web Service + Database**:
 ```toml
 [dependencies.robotech]
-version = "1.18.0"
+version = "1.19.0"
 features = ["web", "db", "macros"]
 ```
 
 **Microservice Scenario (with client)**:
 ```toml
 [dependencies.robotech]
-version = "1.18.0"
+version = "1.19.0"
 features = ["web", "db", "macros", "api-client"]
 ```
 
@@ -420,7 +422,7 @@ cd my-service
 ```toml
 # Cargo.toml
 [dependencies]
-robotech = { version = "1.18.0", features = ["app", "macros", "db", "web"] }
+robotech = { version = "1.19.0", features = ["app", "macros", "db", "web"] }
 # `bootstrap!` expands to `use clap::Parser` + `#[tokio::main]`
 clap = { version = "4", features = ["derive"] }
 # the `setup` callback takes `HashMap<String, Value>`
